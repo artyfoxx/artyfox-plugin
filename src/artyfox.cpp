@@ -20,6 +20,12 @@
 
 using namespace std::string_literals;
 
+template<typename T>
+static void VS_CC FilterFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi UNUSED) {
+    T* d = (T*)instanceData;
+    delete d;
+}
+
 static inline bool is_correct_format(const VSVideoInfo* vi) noexcept {
     return (
         vsh::isConstantVideoFormat(vi) && (
@@ -56,10 +62,15 @@ using bitdepth_func = void (*)(
 );
 
 struct BitDepthData {
-    VSNode* node;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node = nullptr;
     VSVideoInfo vi;
     bitdepth_func bitdepth;
     int range;
+    explicit BitDepthData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~BitDepthData() { vsapi->freeNode(node); }
 };
 
 static inline __m128i simd_packus_x1_epi16_epu8(__m256i x) noexcept {
@@ -381,22 +392,15 @@ static const VSFrame* VS_CC BitDepthGetFrame(
     return nullptr;
 }
 
-static void VS_CC BitDepthFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    BitDepthData* d = (BitDepthData*)instanceData;
-    vsapi->freeNode(d->node);
-    delete d;
-}
-
 static void VS_CC BitDepthCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<BitDepthData>();
+    auto d = std::make_unique<BitDepthData>(vsapi);
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->vi = *vsapi->getVideoInfo(d->node);
     
     if (!is_correct_format(&d->vi)) {
         vsapi->mapSetError(out, "BitDepth: only constant format 8-16bit integer or 32bit float input supported");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -404,13 +408,11 @@ static void VS_CC BitDepthCreate(
     
     if (bits == d->vi.format.bitsPerSample) {
         vsapi->mapSetError(out, "BitDepth: same \"bits\" as input format is not allowed");
-        vsapi->freeNode(d->node);
         return;
     }
     
     if (bits < 8 || (bits > 16 && bits < 32) || bits > 32) {
         vsapi->mapSetError(out, "BitDepth: \"bits\" must be between 8 and 16 or 32");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -445,17 +447,22 @@ static void VS_CC BitDepthCreate(
     d->vi.format.sampleType = (bits == 32) ? stFloat : stInteger;
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "BitDepth", &d->vi, BitDepthGetFrame, BitDepthFree, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "BitDepth", &d->vi, BitDepthGetFrame, FilterFree<BitDepthData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
 using transfer_func = __m256 (*)(__m256 pix);
 
 struct TransferData {
-    VSNode* node;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node = nullptr;
     const VSVideoInfo* vi;
     transfer_func transfer;
     bool process[3];
+    explicit TransferData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~TransferData() { vsapi->freeNode(node); }
 };
 
 // exp2(log2(x) * y); 0.5 ulp
@@ -656,22 +663,15 @@ static const VSFrame* VS_CC LinearizeGetFrame(
     return nullptr;
 }
 
-static void VS_CC LinearizeFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    TransferData* d = (TransferData*)instanceData;
-    vsapi->freeNode(d->node);
-    delete d;
-}
-
 static void VS_CC LinearizeCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<TransferData>();
+    auto d = std::make_unique<TransferData>(vsapi);
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node);
     
     if (!is_correct_format_32(d->vi)) {
         vsapi->mapSetError(out, "Linearize: only constant format 32bit float input supported");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -679,7 +679,7 @@ static void VS_CC LinearizeCreate(
     
     std::string_view gamma = vsapi->mapGetData(in, "gamma", 0, &err);
     if (err) {
-        // pass
+        d->transfer = nullptr;
     } else if (gamma == "srgb") {
         d->transfer = simd_srgb_to_linear_ps;
     } else if (gamma == "smpte170m") {
@@ -694,18 +694,18 @@ static void VS_CC LinearizeCreate(
         d->transfer = simd_smpte2084_to_linear_ps;
     } else {
         vsapi->mapSetError(out, "Linearize: invalid gamma specified");
-        vsapi->freeNode(d->node);
         return;
     }
     
     if (d->vi->format.colorFamily == cfYUV) {
         d->process[0] = true;
+        d->process[1] = d->process[2] = false;
     } else {
         d->process[0] = d->process[1] = d->process[2] = true;
     }
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "Linearize", d->vi, LinearizeGetFrame, LinearizeFree, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "Linearize", d->vi, LinearizeGetFrame, FilterFree<TransferData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -819,22 +819,15 @@ static const VSFrame* VS_CC TransferGetFrame(
     return nullptr;
 }
 
-static void VS_CC TransferFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    TransferData* d = (TransferData*)instanceData;
-    vsapi->freeNode(d->node);
-    delete d;
-}
-
 static void VS_CC TransferCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<TransferData>();
+    auto d = std::make_unique<TransferData>(vsapi);
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node);
     
     if (!is_correct_format_32(d->vi)) {
         vsapi->mapSetError(out, "Transfer: only constant format 32bit float input supported");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -842,7 +835,7 @@ static void VS_CC TransferCreate(
     
     std::string_view gamma = vsapi->mapGetData(in, "gamma", 0, &err);
     if (err) {
-        // pass
+        d->transfer = nullptr;
     } else if (gamma == "srgb") {
         d->transfer = simd_linear_to_srgb_ps;
     } else if (gamma == "smpte170m") {
@@ -857,18 +850,18 @@ static void VS_CC TransferCreate(
         d->transfer = simd_linear_to_smpte2084_ps;
     } else {
         vsapi->mapSetError(out, "Transfer: invalid gamma specified");
-        vsapi->freeNode(d->node);
         return;
     }
     
     if (d->vi->format.colorFamily == cfYUV) {
         d->process[0] = true;
+        d->process[1] = d->process[2] = false;
     } else {
         d->process[0] = d->process[1] = d->process[2] = true;
     }
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "Transfer", d->vi, TransferGetFrame, TransferFree, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "Transfer", d->vi, TransferGetFrame, FilterFree<TransferData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -1361,7 +1354,10 @@ using resize_func = void (*)(
 using csr_weights_func = csr_t (*)(const kernel_t& kernel, int src_n, int dst_n, double start_n, double real_n);
 
 struct ResizeData {
-    VSNode* node;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node = nullptr;
     VSVideoInfo vi;
     int dst_width, dst_height;
     double start_w, start_h, real_w, real_h;
@@ -1370,6 +1366,8 @@ struct ResizeData {
     csr_weights_func csr_weights;
     csr_t luma_w, luma_h;
     resize_func resize_width, resize_height;
+    explicit ResizeData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~ResizeData() { vsapi->freeNode(node); }
 };
 
 static int clamp_mirror(int x, int border) noexcept {
@@ -2770,14 +2768,8 @@ static const VSFrame* VS_CC ResizeGetFrame(
     return nullptr;
 }
 
-static void VS_CC ResizeFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    ResizeData* d = (ResizeData*)instanceData;
-    vsapi->freeNode(d->node);
-    delete d;
-}
-
 static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi) {
-    auto d = std::make_unique<ResizeData>();
+    auto d = std::make_unique<ResizeData>(vsapi);
     
     try {
         d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
@@ -2855,6 +2847,7 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
         std::string_view gamma = vsapi->mapGetData(in, "gamma", 0, &err);
         if (err) {
             d->transfer_lo = simd_srgb_to_linear_ps;
+            d->transfer_hi = nullptr;
         } else if (gamma == "srgb") {
             d->transfer_lo = simd_srgb_to_linear_ps;
             d->transfer_hi = simd_linear_to_srgb_ps;
@@ -2874,7 +2867,8 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
             d->transfer_lo = simd_smpte2084_to_linear_ps;
             d->transfer_hi = simd_linear_to_smpte2084_ps;
         } else if (gamma == "none") {
-            // pass
+            d->transfer_lo = nullptr;
+            d->transfer_hi = nullptr;
         } else {
             throw std::runtime_error("invalid gamma specified");
         }
@@ -3052,7 +3046,9 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
             } else {
                 d->resize_width = resize_width_single_32;
             }
+            d->resize_height = nullptr;
         } else if (process_h) {
+            d->resize_width = nullptr;
             if (d->vi.format.bytesPerSample == 1) {
                 d->resize_height = resize_height_single_8;
             } else if (d->vi.format.bytesPerSample == 2) {
@@ -3063,7 +3059,6 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
         }
     } catch (const std::exception& e) {
         vsapi->mapSetError(out, ("Resize: "s + e.what()).c_str());
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -3076,7 +3071,7 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
     d->vi.format.sampleType = stFloat;
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "Resize", &vi, ResizeGetFrame, ResizeFree, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "Resize", &vi, ResizeGetFrame, FilterFree<ResizeData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -3086,7 +3081,10 @@ struct banded_t {
 };
 
 struct DescaleData {
-    VSNode* node;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node = nullptr;
     const VSVideoInfo* vi;
     int dst_width, dst_height;
     double start_w, start_h, real_w, real_h, reg;
@@ -3095,6 +3093,8 @@ struct DescaleData {
     bool process_w, process_h;
     csr_t luma_w, luma_h;
     banded_t luma_b_w, luma_b_h;
+    explicit DescaleData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~DescaleData() { vsapi->freeNode(node); }
 };
 
 static csr_t csr_transpose(const csr_t& csr) {
@@ -3478,14 +3478,8 @@ static const VSFrame* VS_CC DescaleGetFrame(
     return nullptr;
 }
 
-static void VS_CC DescaleFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    DescaleData* d = (DescaleData*)instanceData;
-    vsapi->freeNode(d->node);
-    delete d;
-}
-
 static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi) {
-    auto d = std::make_unique<DescaleData>();
+    auto d = std::make_unique<DescaleData>(vsapi);
     
     try {
         d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
@@ -3727,7 +3721,6 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
         }
     } catch (const std::exception& e) {
         vsapi->mapSetError(out, ("Descale: "s + e.what()).c_str());
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -3736,7 +3729,7 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
     vi.height = d->dst_height;
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "Descale", &vi, DescaleGetFrame, DescaleFree, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "Descale", &vi, DescaleGetFrame, FilterFree<DescaleData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -3747,11 +3740,16 @@ struct frame_stats {
 using mean_func = frame_stats (*)(const void* VS_RESTRICT srcp, int src_w, int src_h, ptrdiff_t stride);
 
 struct MeanData {
-    VSNode* node;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node = nullptr;
     mean_func mean;
     const char* name;
     int plane;
     bool norm;
+    explicit MeanData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~MeanData() { vsapi->freeNode(node); }
 };
 
 static inline uint64_t simd_sum_epu64(__m256i a) noexcept {
@@ -6035,22 +6033,15 @@ static const VSFrame* VS_CC MeanGetFrame(
     return nullptr;
 }
 
-static void VS_CC MeanFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    MeanData* d = (MeanData*)instanceData;
-    vsapi->freeNode(d->node);
-    delete d;
-}
-
 static void VS_CC MeanCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<MeanData>();
+    auto d = std::make_unique<MeanData>(vsapi);
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     const VSVideoInfo* vi = vsapi->getVideoInfo(d->node);
     
     if (!is_correct_format(vi)) {
         vsapi->mapSetError(out, "Mean: only constant format 8-16bit integer or 32bit float input supported");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -6061,7 +6052,6 @@ static void VS_CC MeanCreate(
     }
     if (d->plane < 0 || d->plane >= vi->format.numPlanes) {
         vsapi->mapSetError(out, "Mean: plane index is out of range");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -6109,7 +6099,6 @@ static void VS_CC MeanCreate(
     } else if (mode == "limsad") {
         if ((d->plane ? (vi->height >> vi->format.subSamplingH) : vi->height) < 3) {
             vsapi->mapSetError(out, "Mean: when mode='limsad' the height of the specified plane must be at least 3");
-            vsapi->freeNode(d->node);
             return;
         }
         if (vi->format.bytesPerSample == 1) d->mean = mean_linear_interp_msad_8;
@@ -6119,7 +6108,6 @@ static void VS_CC MeanCreate(
     } else if (mode == "simsad") {
         if ((d->plane ? (vi->height >> vi->format.subSamplingH) : vi->height) < 11) {
             vsapi->mapSetError(out, "Mean: when mode='simsad' the height of the specified plane must be at least 11");
-            vsapi->freeNode(d->node);
             return;
         }
         if (vi->format.bytesPerSample == 1) d->mean = mean_stable_interp_msad_8;
@@ -6129,7 +6117,6 @@ static void VS_CC MeanCreate(
     } else if (mode == "tbmsad") {
         if ((d->plane ? (vi->height >> vi->format.subSamplingH) : vi->height) & 1) {
             vsapi->mapSetError(out, "Mean: when mode='tbmsad' the height of the specified plane must be even");
-            vsapi->freeNode(d->node);
             return;
         }
         if (vi->format.bytesPerSample == 1) d->mean = mean_top_bottom_msad_8;
@@ -6139,7 +6126,6 @@ static void VS_CC MeanCreate(
     } else if (mode == "adtbm") {
         if ((d->plane ? (vi->height >> vi->format.subSamplingH) : vi->height) & 1) {
             vsapi->mapSetError(out, "Mean: when mode='adtbm' the height of the specified plane must be even");
-            vsapi->freeNode(d->node);
             return;
         }
         if (vi->format.bytesPerSample == 1) d->mean = mean_abs_diff_top_bottom_8;
@@ -6148,7 +6134,6 @@ static void VS_CC MeanCreate(
         d->name = "abs_diff_top_bottom_means";
     } else {
         vsapi->mapSetError(out, "Mean: invalid mode specified");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -6158,7 +6143,7 @@ static void VS_CC MeanCreate(
     }
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "Mean", vi, MeanGetFrame, MeanFree, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "Mean", vi, MeanGetFrame, FilterFree<MeanData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -6167,11 +6152,16 @@ using metric_func = double (*)(
 );
 
 struct MetricData {
-    VSNode* node0;
-    VSNode* node1;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node0 = nullptr;
+    VSNode* node1 = nullptr;
     metric_func metric;
     const char* name;
     double thr;
+    explicit MetricData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~MetricData() { vsapi->freeNode(node0); vsapi->freeNode(node1); }
 };
 
 #define SIMD_CLAMP_PS(v, min, max) _mm256_max_ps(_mm256_min_ps(v, max), min)
@@ -6631,17 +6621,10 @@ static const VSFrame* VS_CC MetricGetFrame(
     return nullptr;
 }
 
-static void VS_CC MetricFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    MetricData* d = (MetricData*)instanceData;
-    vsapi->freeNode(d->node0);
-    vsapi->freeNode(d->node1);
-    delete d;
-}
-
 static void VS_CC MetricCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<MetricData>();
+    auto d = std::make_unique<MetricData>(vsapi);
     d->node0 = vsapi->mapGetNode(in, "clip0", 0, nullptr);
     d->node1 = vsapi->mapGetNode(in, "clip1", 0, nullptr);
     const VSVideoInfo* vi0 = vsapi->getVideoInfo(d->node0);
@@ -6649,22 +6632,16 @@ static void VS_CC MetricCreate(
     
     if (!is_correct_format_gray_32(vi0)) {
         vsapi->mapSetError(out, "Metric: only GRAY constant format 32bit float input supported");
-        vsapi->freeNode(d->node0);
-        vsapi->freeNode(d->node1);
         return;
     }
     
     if (!is_same_format(vi0, vi1)) {
         vsapi->mapSetError(out, "Metric: clips must have the same format and number of frames");
-        vsapi->freeNode(d->node0);
-        vsapi->freeNode(d->node1);
         return;
     }
     
     if (vi0->width < 8 || vi0->height < 8) {
         vsapi->mapSetError(out, "Metric: the width and height of clips must be at least 8x8.");
-        vsapi->freeNode(d->node0);
-        vsapi->freeNode(d->node1);
         return;
     }
     
@@ -6690,8 +6667,6 @@ static void VS_CC MetricCreate(
         d->name = "SSIM";
     } else {
         vsapi->mapSetError(out, "Metric: invalid mode specified");
-        vsapi->freeNode(d->node0);
-        vsapi->freeNode(d->node1);
         return;
     }
     
@@ -6701,13 +6676,11 @@ static void VS_CC MetricCreate(
     }
     if (d->thr < 0.0 || d->thr >= 1.0) {
         vsapi->mapSetError(out, "Metric: \"thr\" must be between 0 and 1");
-        vsapi->freeNode(d->node0);
-        vsapi->freeNode(d->node1);
         return;
     }
     
     VSFilterDependency deps[] = {{d->node0, rpStrictSpatial}, {d->node1, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "Metric", vi0, MetricGetFrame, MetricFree, fmParallel, deps, 2, d.get(), core);
+    vsapi->createVideoFilter(out, "Metric", vi0, MetricGetFrame, FilterFree<MetricData>, fmParallel, deps, 2, d.get(), core);
     d.release();
 }
 
@@ -6726,8 +6699,13 @@ struct fix_border_t {
 };
 
 struct FixBorderData {
-    VSNode* node;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node = nullptr;
     std::vector<fix_border_t> lanes;
+    explicit FixBorderData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~FixBorderData() { vsapi->freeNode(node); }
 };
 
 static void fix_border_x_8(
@@ -7176,16 +7154,10 @@ static const VSFrame* VS_CC FixBorderGetFrame(
     return nullptr;
 }
 
-static void VS_CC FixBorderFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    FixBorderData* d = (FixBorderData*)instanceData;
-    vsapi->freeNode(d->node);
-    delete d;
-}
-
 static void VS_CC FixBorderCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<FixBorderData>();
+    auto d = std::make_unique<FixBorderData>(vsapi);
     const VSVideoInfo* vi = nullptr;
     
     try {
@@ -7308,12 +7280,11 @@ static void VS_CC FixBorderCreate(
         }
     } catch (const std::exception& e) {
         vsapi->mapSetError(out, ("FixBorder: "s + e.what()).c_str());
-        vsapi->freeNode(d->node);
         return;
     }
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "FixBorder", vi, FixBorderGetFrame, FixBorderFree, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "FixBorder", vi, FixBorderGetFrame, FilterFree<FixBorderData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -7323,10 +7294,15 @@ using average_fields_func = void (*)(
 );
 
 struct AverageFieldsData {
-    VSNode* node;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node = nullptr;
     const VSVideoInfo* vi;
     average_fields_func average_fields;
     double weight, shift[3];
+    explicit AverageFieldsData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~AverageFieldsData() { vsapi->freeNode(node); }
 };
 
 static void average_fields_top_8(
@@ -8122,28 +8098,20 @@ static const VSFrame* VS_CC AverageFieldsGetFrame(
     return nullptr;
 }
 
-static void VS_CC AverageFieldsFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    AverageFieldsData* d = (AverageFieldsData*)instanceData;
-    vsapi->freeNode(d->node);
-    delete d;
-}
-
 static void VS_CC AverageFieldsCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<AverageFieldsData>();
+    auto d = std::make_unique<AverageFieldsData>(vsapi);
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node);
     
     if (!is_correct_format(d->vi)) {
         vsapi->mapSetError(out, "AverageFields: only constant format 8-16bit integer or 32bit float input supported");
-        vsapi->freeNode(d->node);
         return;
     }
     
     if ((d->vi->height >> d->vi->format.subSamplingH) & 1) {
         vsapi->mapSetError(out, "AverageFields: the frame height must be even, including the chroma");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -8154,7 +8122,6 @@ static void VS_CC AverageFieldsCreate(
     }
     if (d->weight < 0.0 || d->weight > 1.0) {
         vsapi->mapSetError(out, "AverageFields: \"weight\" must be between 0.0 and 1.0");
-        vsapi->freeNode(d->node);
         return;
     }
     if (d->weight == 0.0) {
@@ -8183,7 +8150,6 @@ static void VS_CC AverageFieldsCreate(
     }
     if (d->shift[0] < -19.0 || d->shift[0] > 279.0) {
         vsapi->mapSetError(out, "AverageFields: \"shift\" must be between -19.0 and 279.0");
-        vsapi->freeNode(d->node);
         return;
     }
     if (d->vi->format.colorFamily == cfYUV) {
@@ -8193,7 +8159,7 @@ static void VS_CC AverageFieldsCreate(
     }
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "AverageFields", d->vi, AverageFieldsGetFrame, AverageFieldsFree, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "AverageFields", d->vi, AverageFieldsGetFrame, FilterFree<AverageFieldsData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -8207,12 +8173,17 @@ using unsharp_mask_func = void (*)(
 );
 
 struct UnsharpMaskData {
-    VSNode* node;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node = nullptr;
     const VSVideoInfo* vi;
     int strength, radius, threshold, passes, scale;
     bool process[3], rounding;
     unsharp_blur_func blur_v, blur_h;
     unsharp_mask_func unsharp;
+    explicit UnsharpMaskData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~UnsharpMaskData() { vsapi->freeNode(node); }
 };
 
 #define SIMD_TRANSPOSE32X8_EPI8(row0, row1, row2, row3, row4, row5, row6, row7) { \
@@ -10001,22 +9972,15 @@ static const VSFrame* VS_CC UnsharpMaskGetFrame(
     return nullptr;
 }
 
-static void VS_CC UnsharpMaskFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    UnsharpMaskData* d = (UnsharpMaskData*)instanceData;
-    vsapi->freeNode(d->node);
-    delete d;
-}
-
 static void VS_CC UnsharpMaskCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<UnsharpMaskData>();
+    auto d = std::make_unique<UnsharpMaskData>(vsapi);
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node);
     
     if (!is_correct_format(d->vi)) {
         vsapi->mapSetError(out, "UnsharpMask: only constant format 8-16bit integer or 32bit float input supported");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -10027,7 +9991,6 @@ static void VS_CC UnsharpMaskCreate(
     }
     if (d->strength < 1 || d->strength > 512) {
         vsapi->mapSetError(out, "UnsharpMask: \"strength\" must be between 1 and 512");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -10037,12 +10000,10 @@ static void VS_CC UnsharpMaskCreate(
     }
     if (d->radius < 1 || d->radius > 127) {
         vsapi->mapSetError(out, "UnsharpMask: \"radius\" must be between 1 and 127");
-        vsapi->freeNode(d->node);
         return;
     }
     if (d->radius > (std::min(d->vi->width, d->vi->height) - 1) / 2) {
         vsapi->mapSetError(out, "UnsharpMask: \"radius\" must be less than or equal to (min(width,height)-1)/2");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -10052,7 +10013,6 @@ static void VS_CC UnsharpMaskCreate(
     }
     if (d->threshold < 0 || d->threshold > 255) {
         vsapi->mapSetError(out, "UnsharpMask: \"threshold\" must be between 0 and 255");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -10062,7 +10022,6 @@ static void VS_CC UnsharpMaskCreate(
     }
     if (d->passes < 1 || d->passes > 16) {
         vsapi->mapSetError(out, "UnsharpMask: \"passes\" must be between 1 and 16");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -10082,13 +10041,11 @@ static void VS_CC UnsharpMaskCreate(
         
         if (n < 0 || n >= d->vi->format.numPlanes) {
             vsapi->mapSetError(out, "UnsharpMask: plane index is out of range");
-            vsapi->freeNode(d->node);
             return;
         }
         
         if (d->process[n]) {
             vsapi->mapSetError(out, "UnsharpMask: plane specified twice");
-            vsapi->freeNode(d->node);
             return;
         }
          
@@ -10134,12 +10091,11 @@ static void VS_CC UnsharpMaskCreate(
         }
     } else {
         vsapi->mapSetError(out, "UnsharpMask: invalid \"mode\" specified");
-        vsapi->freeNode(d->node);
         return;
     }
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "UnsharpMask", d->vi, UnsharpMaskGetFrame, UnsharpMaskFree, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "UnsharpMask", d->vi, UnsharpMaskGetFrame, FilterFree<UnsharpMaskData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -10148,11 +10104,16 @@ using median_blur_func = void (*)(
 );
 
 struct MedianBlurData {
-    VSNode* node;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node = nullptr;
     const VSVideoInfo* vi;
     int radius;
     bool process[3];
     median_blur_func median_blur;
+    explicit MedianBlurData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~MedianBlurData() { vsapi->freeNode(node); }
 };
 
 // Based on: https://bertdobbelaere.github.io/sorting_networks_extended.html
@@ -19882,22 +19843,15 @@ static const VSFrame* VS_CC MedianBlurGetFrame(
     return nullptr;
 }
 
-static void VS_CC MedianBlurFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    MedianBlurData* d = (MedianBlurData*)instanceData;
-    vsapi->freeNode(d->node);
-    delete d;
-}
-
 static void VS_CC MedianBlurCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<MedianBlurData>();
+    auto d = std::make_unique<MedianBlurData>(vsapi);
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node);
     
     if (!is_correct_format(d->vi)) {
         vsapi->mapSetError(out, "MedianBlur: only constant format 8-16bit integer or 32bit float input supported");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -19908,25 +19862,21 @@ static void VS_CC MedianBlurCreate(
     }
     if (d->radius < 1 || d->radius > 127) {
         vsapi->mapSetError(out, "MedianBlur: \"radius\" must be between 1 and 127");
-        vsapi->freeNode(d->node);
         return;
     }
     
     if ((d->vi->width >> d->vi->format.subSamplingW) < (32 / d->vi->format.bytesPerSample + d->radius)) {
         vsapi->mapSetError(out, "MedianBlur: \"width\" any of the planes must be greater than or equal to (32/bytesPerSample+radius)");
-        vsapi->freeNode(d->node);
         return;
     }
     
     if ((d->vi->height >> d->vi->format.subSamplingH) < (d->radius * 2 + 1)) {
         vsapi->mapSetError(out, "MedianBlur: \"height\" any of the planes must be greater than or equal to (radius*2+1)");
-        vsapi->freeNode(d->node);
         return;
     }
     
     if (d->radius > (std::min(d->vi->width, d->vi->height) - 1) / 2) {
         vsapi->mapSetError(out, "MedianBlur: \"radius\" must be less than or equal to (min(width,height)-1)/2");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -19941,13 +19891,11 @@ static void VS_CC MedianBlurCreate(
         
         if (n < 0 || n >= d->vi->format.numPlanes) {
             vsapi->mapSetError(out, "MedianBlur: plane index is out of range");
-            vsapi->freeNode(d->node);
             return;
         }
         
         if (d->process[n]) {
             vsapi->mapSetError(out, "MedianBlur: plane specified twice");
-            vsapi->freeNode(d->node);
             return;
         }
          
@@ -19978,7 +19926,7 @@ static void VS_CC MedianBlurCreate(
     }
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "MedianBlur", d->vi, MedianBlurGetFrame, MedianBlurFree, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "MedianBlur", d->vi, MedianBlurGetFrame, FilterFree<MedianBlurData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -19992,10 +19940,15 @@ using remove_grain_shell_func = void (*)(
 );
 
 struct RemoveGrainData {
-    VSNode* node;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node = nullptr;
     const VSVideoInfo* vi;
     remove_grain_shell_func shell[3];
     remove_grain_mode_func mode[3];
+    explicit RemoveGrainData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~RemoveGrainData() { vsapi->freeNode(node); }
 };
 
 static void remove_grain_mode01_8(
@@ -23132,35 +23085,26 @@ static const VSFrame* VS_CC RemoveGrainGetFrame(
     return nullptr;
 }
 
-static void VS_CC RemoveGrainFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    RemoveGrainData* d = (RemoveGrainData*)instanceData;
-    vsapi->freeNode(d->node);
-    delete d;
-}
-
 static void VS_CC RemoveGrainCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<RemoveGrainData>();
+    auto d = std::make_unique<RemoveGrainData>(vsapi);
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node);
     
     if (!is_correct_format(d->vi)) {
         vsapi->mapSetError(out, "RemoveGrain: only constant format 8-16bit integer or 32bit float input supported");
-        vsapi->freeNode(d->node);
         return;
     }
     
     if (d->vi->width >> d->vi->format.subSamplingW < 32 / d->vi->format.bytesPerSample + 2 || d->vi->height >> d->vi->format.subSamplingH < 3) {
         vsapi->mapSetError(out, "RemoveGrain: the frame width cannot be less than (32 / bytesPerSample + 2), and the height be less than 3 for any of the planes");
-        vsapi->freeNode(d->node);
         return;
     }
     
     const int m = vsapi->mapNumElements(in, "mode");
     if (m > d->vi->format.numPlanes) {
         vsapi->mapSetError(out, "RemoveGrain: The number of \"mode\" cannot be greater than the number of planes in the clip");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -23169,12 +23113,11 @@ static void VS_CC RemoveGrainCreate(
         mode[i] = (i < m) ? vsapi->mapGetIntSaturated(in, "mode", i, nullptr) : mode[std::max(0, i - 1)];
         if (mode[i] < -1 || mode[i] > 30) {
             vsapi->mapSetError(out, "RemoveGrain: \"mode\" must be between -1 and 30");
-            vsapi->freeNode(d->node);
             return;
         }
         if (d->vi->format.bytesPerSample == 1) {
             switch (mode[i]) {
-                case 0: d->shell[i] = remove_grain_copy_8; break;
+                case 0: d->shell[i] = remove_grain_copy_8; d->mode[i] = nullptr; break;
                 case 1: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode01_8; break;
                 case 2: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode02_8; break;
                 case 3: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode03_8; break;
@@ -23205,11 +23148,11 @@ static void VS_CC RemoveGrainCreate(
                 case 28: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode28_8; break;
                 case 29: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode29_8; break;
                 case 30: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode30_8; break;
-                default: d->shell[i] = remove_grain_copy_8; break;
+                default: d->shell[i] = remove_grain_copy_8; d->mode[i] = nullptr; break;
             }
         } else if (d->vi->format.bytesPerSample == 2) {
             switch (mode[i]) {
-                case 0: d->shell[i] = remove_grain_copy_16; break;
+                case 0: d->shell[i] = remove_grain_copy_16; d->mode[i] = nullptr; break;
                 case 1: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode01_16; break;
                 case 2: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode02_16; break;
                 case 3: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode03_16; break;
@@ -23240,11 +23183,11 @@ static void VS_CC RemoveGrainCreate(
                 case 28: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode28_16; break;
                 case 29: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode29_16; break;
                 case 30: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode30_16; break;
-                default: d->shell[i] = remove_grain_copy_16; break;
+                default: d->shell[i] = remove_grain_copy_16; d->mode[i] = nullptr; break;
             }
         } else {
             switch (mode[i]) {
-                case 0: d->shell[i] = remove_grain_copy_32; break;
+                case 0: d->shell[i] = remove_grain_copy_32; d->mode[i] = nullptr; break;
                 case 1: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode01_32; break;
                 case 2: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode02_32; break;
                 case 3: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode03_32; break;
@@ -23275,13 +23218,13 @@ static void VS_CC RemoveGrainCreate(
                 case 28: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode28_32; break;
                 case 29: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode29_32; break;
                 case 30: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode30_32; break;
-                default: d->shell[i] = remove_grain_copy_32; break;
+                default: d->shell[i] = remove_grain_copy_32; d->mode[i] = nullptr; break;
             }
         }
     }
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "RemoveGrain", d->vi, RemoveGrainGetFrame, RemoveGrainFree, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "RemoveGrain", d->vi, RemoveGrainGetFrame, FilterFree<RemoveGrainData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -23295,11 +23238,16 @@ using repair_shell_func = void (*)(
 );
 
 struct RepairData {
-    VSNode* node0;
-    VSNode* node1;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node0 = nullptr;
+    VSNode* node1 = nullptr;
     const VSVideoInfo* vi;
     repair_shell_func shell[3];
     repair_mode_func mode[3];
+    explicit RepairData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~RepairData() { vsapi->freeNode(node0); vsapi->freeNode(node1); }
 };
 
 static void repair_mode01_8(
@@ -26246,17 +26194,10 @@ static const VSFrame* VS_CC RepairGetFrame(
     return nullptr;
 }
 
-static void VS_CC RepairFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    RepairData* d = (RepairData*)instanceData;
-    vsapi->freeNode(d->node0);
-    vsapi->freeNode(d->node1);
-    delete d;
-}
-
 static void VS_CC RepairCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<RepairData>();
+    auto d = std::make_unique<RepairData>(vsapi);
     d->node0 = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->node1 = vsapi->mapGetNode(in, "repairclip", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node0);
@@ -26264,30 +26205,22 @@ static void VS_CC RepairCreate(
     
     if (!is_correct_format(d->vi)) {
         vsapi->mapSetError(out, "Repair: only constant format 8-16bit integer or 32bit float input supported");
-        vsapi->freeNode(d->node0);
-        vsapi->freeNode(d->node1);
         return;
     }
     
     if (!is_same_format(d->vi, vi)) {
         vsapi->mapSetError(out, "Repair: clips must have the same format and number of frames");
-        vsapi->freeNode(d->node0);
-        vsapi->freeNode(d->node1);
         return;
     }
     
     if (d->vi->width >> d->vi->format.subSamplingW < 32 / d->vi->format.bytesPerSample + 2 || d->vi->height >> d->vi->format.subSamplingH < 3) {
         vsapi->mapSetError(out, "Repair: the frame width cannot be less than (32/bytesPerSample+2), and the height be less than 3 for any of the planes");
-        vsapi->freeNode(d->node0);
-        vsapi->freeNode(d->node1);
         return;
     }
     
     const int m = vsapi->mapNumElements(in, "mode");
     if (m > d->vi->format.numPlanes) {
         vsapi->mapSetError(out, "Repair: The number of \"mode\" cannot be greater than the number of planes in the clip");
-        vsapi->freeNode(d->node0);
-        vsapi->freeNode(d->node1);
         return;
     }
     
@@ -26296,13 +26229,11 @@ static void VS_CC RepairCreate(
         mode[i] = (i < m) ? vsapi->mapGetIntSaturated(in, "mode", i, nullptr) : mode[std::max(0, i - 1)];
         if (mode[i] < -1 || mode[i] > 28) {
             vsapi->mapSetError(out, "Repair: \"mode\" must be between -1 and 28");
-            vsapi->freeNode(d->node0);
-            vsapi->freeNode(d->node1);
             return;
         }
         if (d->vi->format.bytesPerSample == 1) {
             switch (mode[i]) {
-                case 0: d->shell[i] = repair_copy_8; break;
+                case 0: d->shell[i] = repair_copy_8; d->mode[i] = nullptr; break;
                 case 1: d->shell[i] = repair_std_8; d->mode[i] = repair_mode01_8; break;
                 case 2: d->shell[i] = repair_std_8; d->mode[i] = repair_mode02_8; break;
                 case 3: d->shell[i] = repair_std_8; d->mode[i] = repair_mode03_8; break;
@@ -26327,15 +26258,15 @@ static void VS_CC RepairCreate(
                 case 22: d->shell[i] = repair_std_8; d->mode[i] = repair_mode22_8; break;
                 case 23: d->shell[i] = repair_std_8; d->mode[i] = repair_mode23_8; break;
                 case 24: d->shell[i] = repair_std_8; d->mode[i] = repair_mode24_8; break;
-                case 25: d->shell[i] = repair_copy_8; break;
+                case 25: d->shell[i] = repair_copy_8; d->mode[i] = nullptr; break;
                 case 26: d->shell[i] = repair_std_8; d->mode[i] = repair_mode26_8; break;
                 case 27: d->shell[i] = repair_std_8; d->mode[i] = repair_mode27_8; break;
                 case 28: d->shell[i] = repair_std_8; d->mode[i] = repair_mode28_8; break;
-                default: d->shell[i] = repair_copy_8; break;
+                default: d->shell[i] = repair_copy_8; d->mode[i] = nullptr; break;
             }
         } else if (d->vi->format.bytesPerSample == 2) {
             switch (mode[i]) {
-                case 0: d->shell[i] = repair_copy_16; break;
+                case 0: d->shell[i] = repair_copy_16; d->mode[i] = nullptr; break;
                 case 1: d->shell[i] = repair_std_16; d->mode[i] = repair_mode01_16; break;
                 case 2: d->shell[i] = repair_std_16; d->mode[i] = repair_mode02_16; break;
                 case 3: d->shell[i] = repair_std_16; d->mode[i] = repair_mode03_16; break;
@@ -26360,15 +26291,15 @@ static void VS_CC RepairCreate(
                 case 22: d->shell[i] = repair_std_16; d->mode[i] = repair_mode22_16; break;
                 case 23: d->shell[i] = repair_std_16; d->mode[i] = repair_mode23_16; break;
                 case 24: d->shell[i] = repair_std_16; d->mode[i] = repair_mode24_16; break;
-                case 25: d->shell[i] = repair_copy_16; break;
+                case 25: d->shell[i] = repair_copy_16; d->mode[i] = nullptr; break;
                 case 26: d->shell[i] = repair_std_16; d->mode[i] = repair_mode26_16; break;
                 case 27: d->shell[i] = repair_std_16; d->mode[i] = repair_mode27_16; break;
                 case 28: d->shell[i] = repair_std_16; d->mode[i] = repair_mode28_16; break;
-                default: d->shell[i] = repair_copy_16; break;
+                default: d->shell[i] = repair_copy_16; d->mode[i] = nullptr; break;
             }
         } else {
             switch (mode[i]) {
-                case 0: d->shell[i] = repair_copy_32; break;
+                case 0: d->shell[i] = repair_copy_32; d->mode[i] = nullptr; break;
                 case 1: d->shell[i] = repair_std_32; d->mode[i] = repair_mode01_32; break;
                 case 2: d->shell[i] = repair_std_32; d->mode[i] = repair_mode02_32; break;
                 case 3: d->shell[i] = repair_std_32; d->mode[i] = repair_mode03_32; break;
@@ -26393,17 +26324,17 @@ static void VS_CC RepairCreate(
                 case 22: d->shell[i] = repair_std_32; d->mode[i] = repair_mode22_32; break;
                 case 23: d->shell[i] = repair_std_32; d->mode[i] = repair_mode23_32; break;
                 case 24: d->shell[i] = repair_std_32; d->mode[i] = repair_mode24_32; break;
-                case 25: d->shell[i] = repair_copy_32; break;
+                case 25: d->shell[i] = repair_copy_32; d->mode[i] = nullptr; break;
                 case 26: d->shell[i] = repair_std_32; d->mode[i] = repair_mode26_32; break;
                 case 27: d->shell[i] = repair_std_32; d->mode[i] = repair_mode27_32; break;
                 case 28: d->shell[i] = repair_std_32; d->mode[i] = repair_mode28_32; break;
-                default: d->shell[i] = repair_copy_32; break;
+                default: d->shell[i] = repair_copy_32; d->mode[i] = nullptr; break;
             }
         }
     }
     
     VSFilterDependency deps[] = {{d->node0, rpStrictSpatial}, {d->node1, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "Repair", d->vi, RepairGetFrame, RepairFree, fmParallel, deps, 2, d.get(), core);
+    vsapi->createVideoFilter(out, "Repair", d->vi, RepairGetFrame, FilterFree<RepairData>, fmParallel, deps, 2, d.get(), core);
     d.release();
 }
 
@@ -26413,12 +26344,17 @@ using convolution_func = void (*)(
 );
 
 struct ConvolutionData {
-    VSNode* node;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node = nullptr;
     const VSVideoInfo* vi;
     float div;
     std::vector<int> weights;
     bool sat, process[3];
     convolution_func convolution;
+    explicit ConvolutionData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~ConvolutionData() { vsapi->freeNode(node); }
 };
 
 static void convolution_3x3_8(
@@ -33132,16 +33068,10 @@ static const VSFrame* VS_CC ConvolutionGetFrame(
     return nullptr;
 }
 
-static void VS_CC ConvolutionFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    ConvolutionData* d = (ConvolutionData*)instanceData;
-    vsapi->freeNode(d->node);
-    delete d;
-}
-
 static void VS_CC ConvolutionCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<ConvolutionData>();
+    auto d = std::make_unique<ConvolutionData>(vsapi);
     
     try {
         d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
@@ -33315,12 +33245,11 @@ static void VS_CC ConvolutionCreate(
         }
     } catch (const std::exception& e) {
         vsapi->mapSetError(out, ("Convolution: "s + e.what()).c_str());
-        vsapi->freeNode(d->node);
         return;
     }
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "Convolution", d->vi, ConvolutionGetFrame, ConvolutionFree, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "Convolution", d->vi, ConvolutionGetFrame, FilterFree<ConvolutionData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -33330,12 +33259,17 @@ using xxpand_func = void (*)(
 );
 
 struct XXpandData {
-    VSNode* node;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node = nullptr;
     const VSVideoInfo* vi;
     std::vector<int> mode;
     int thr;
     bool process[3];
     xxpand_func xxpand;
+    explicit XXpandData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~XXpandData() { vsapi->freeNode(node); }
 };
 
 static void expand_square_8(
@@ -34525,16 +34459,10 @@ static const VSFrame* VS_CC XXpandGetFrame(
     return nullptr;
 }
 
-static void VS_CC XXpandFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    XXpandData* d = (XXpandData*)instanceData;
-    vsapi->freeNode(d->node);
-    delete d;
-}
-
 static void VS_CC ExpandCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<XXpandData>();
+    auto d = std::make_unique<XXpandData>(vsapi);
     
     try {
         d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
@@ -34642,12 +34570,11 @@ static void VS_CC ExpandCreate(
         }
     } catch (const std::exception& e) {
         vsapi->mapSetError(out, ("Expand: "s + e.what()).c_str());
-        vsapi->freeNode(d->node);
         return;
     }
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "Expand", d->vi, XXpandGetFrame, XXpandFree, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "Expand", d->vi, XXpandGetFrame, FilterFree<XXpandData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -35791,7 +35718,7 @@ static void inpand_custom_32(
 static void VS_CC InpandCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<XXpandData>();
+    auto d = std::make_unique<XXpandData>(vsapi);
     
     try {
         d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
@@ -35899,12 +35826,11 @@ static void VS_CC InpandCreate(
         }
     } catch (const std::exception& e) {
         vsapi->mapSetError(out, ("Inpand: "s + e.what()).c_str());
-        vsapi->freeNode(d->node);
         return;
     }
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "Inpand", d->vi, XXpandGetFrame, XXpandFree, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "Inpand", d->vi, XXpandGetFrame, FilterFree<XXpandData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -35913,11 +35839,16 @@ using xxflate_func = void (*)(
 );
 
 struct XXflateData {
-    VSNode* node;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node = nullptr;
     const VSVideoInfo* vi;
     int thr;
     bool process[3];
     xxflate_func xxflate;
+    explicit XXflateData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~XXflateData() { vsapi->freeNode(node); }
 };
 
 static void inflate_8(
@@ -36593,22 +36524,15 @@ static const VSFrame* VS_CC XXflateGetFrame(
     return nullptr;
 }
 
-static void VS_CC XXflateFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    XXflateData* d = (XXflateData*)instanceData;
-    vsapi->freeNode(d->node);
-    delete d;
-}
-
 static void VS_CC InflateCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<XXflateData>();
+    auto d = std::make_unique<XXflateData>(vsapi);
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node);
     
     if (!is_correct_format(d->vi)) {
         vsapi->mapSetError(out, "Inflate: only constant format 8-16bit integer or 32bit float input supported");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -36619,19 +36543,16 @@ static void VS_CC InflateCreate(
     }
     if (d->thr < 1 || d->thr > 255) {
         vsapi->mapSetError(out, "Inflate: \"thr\" must be between 1 and 255");
-        vsapi->freeNode(d->node);
         return;
     }
     
     if ((d->vi->width >> d->vi->format.subSamplingW) < (32 / d->vi->format.bytesPerSample + 1)) {
         vsapi->mapSetError(out, "Inflate: \"width\" any of the planes must be greater than or equal to (32/bytesPerSample+1)");
-        vsapi->freeNode(d->node);
         return;
     }
     
     if ((d->vi->height >> d->vi->format.subSamplingH) < 3) {
         vsapi->mapSetError(out, "Inflate: \"height\" any of the planes must be greater than or equal to 3");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -36646,13 +36567,11 @@ static void VS_CC InflateCreate(
         
         if (n < 0 || n >= d->vi->format.numPlanes) {
             vsapi->mapSetError(out, "Inflate: plane index is out of range");
-            vsapi->freeNode(d->node);
             return;
         }
         
         if (d->process[n]) {
             vsapi->mapSetError(out, "Inflate: plane specified twice");
-            vsapi->freeNode(d->node);
             return;
         }
          
@@ -36671,7 +36590,7 @@ static void VS_CC InflateCreate(
     }
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "Inflate", d->vi, XXflateGetFrame, XXflateFree, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "Inflate", d->vi, XXflateGetFrame, FilterFree<XXflateData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -37319,13 +37238,12 @@ static void deflate_32(
 static void VS_CC DeflateCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<XXflateData>();
+    auto d = std::make_unique<XXflateData>(vsapi);
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node);
     
     if (!is_correct_format(d->vi)) {
         vsapi->mapSetError(out, "Deflate: only constant format 8-16bit integer or 32bit float input supported");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -37336,19 +37254,16 @@ static void VS_CC DeflateCreate(
     }
     if (d->thr < 1 || d->thr > 255) {
         vsapi->mapSetError(out, "Deflate: \"thr\" must be between 1 and 255");
-        vsapi->freeNode(d->node);
         return;
     }
     
     if ((d->vi->width >> d->vi->format.subSamplingW) < (32 / d->vi->format.bytesPerSample + 1)) {
         vsapi->mapSetError(out, "Deflate: \"width\" any of the planes must be greater than or equal to (32/bytesPerSample+1)");
-        vsapi->freeNode(d->node);
         return;
     }
     
     if ((d->vi->height >> d->vi->format.subSamplingH) < 3) {
         vsapi->mapSetError(out, "Deflate: \"height\" any of the planes must be greater than or equal to 3");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -37363,13 +37278,11 @@ static void VS_CC DeflateCreate(
         
         if (n < 0 || n >= d->vi->format.numPlanes) {
             vsapi->mapSetError(out, "Deflate: plane index is out of range");
-            vsapi->freeNode(d->node);
             return;
         }
         
         if (d->process[n]) {
             vsapi->mapSetError(out, "Deflate: plane specified twice");
-            vsapi->freeNode(d->node);
             return;
         }
          
@@ -37388,7 +37301,7 @@ static void VS_CC DeflateCreate(
     }
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "Deflate", d->vi, XXflateGetFrame, XXflateFree, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "Deflate", d->vi, XXflateGetFrame, FilterFree<XXflateData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -37398,13 +37311,18 @@ using clamp_func = void (*)(
 );
 
 struct ClampData {
-    VSNode* node0;
-    VSNode* node1;
-    VSNode* node2;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node0 = nullptr;
+    VSNode* node1 = nullptr;
+    VSNode* node2 = nullptr;
     const VSVideoInfo* vi;
     int overshoot, undershoot;
     bool process[3];
     clamp_func clamp;
+    explicit ClampData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~ClampData() { vsapi->freeNode(node0); vsapi->freeNode(node1); vsapi->freeNode(node2); }
 };
 
 static void clamp_8(
@@ -37549,18 +37467,10 @@ static const VSFrame* VS_CC ClampGetFrame(
     return nullptr;
 }
 
-static void VS_CC ClampFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    ClampData* d = (ClampData*)instanceData;
-    vsapi->freeNode(d->node0);
-    vsapi->freeNode(d->node1);
-    vsapi->freeNode(d->node2);
-    delete d;
-}
-
 static void VS_CC ClampCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<ClampData>();
+    auto d = std::make_unique<ClampData>(vsapi);
     d->node0 = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->node1 = vsapi->mapGetNode(in, "bright_limit", 0, nullptr);
     d->node2 = vsapi->mapGetNode(in, "dark_limit", 0, nullptr);
@@ -37570,17 +37480,11 @@ static void VS_CC ClampCreate(
     
     if (!is_correct_format(d->vi)) {
         vsapi->mapSetError(out, "Clamp: only constant format 8-16bit integer or 32bit float input supported");
-        vsapi->freeNode(d->node0);
-        vsapi->freeNode(d->node1);
-        vsapi->freeNode(d->node2);
         return;
     }
     
     if (!is_same_format(d->vi, vi1) || !is_same_format(d->vi, vi2)) {
         vsapi->mapSetError(out, "Clamp: clips must have the same format and number of frames");
-        vsapi->freeNode(d->node0);
-        vsapi->freeNode(d->node1);
-        vsapi->freeNode(d->node2);
         return;
     }
     
@@ -37591,9 +37495,6 @@ static void VS_CC ClampCreate(
     }
     if (d->overshoot < 0 || d->overshoot > 255) {
         vsapi->mapSetError(out, "Clamp: \"overshoot\" must be between 0 and 255");
-        vsapi->freeNode(d->node0);
-        vsapi->freeNode(d->node1);
-        vsapi->freeNode(d->node2);
         return;
     }
     
@@ -37603,9 +37504,6 @@ static void VS_CC ClampCreate(
     }
     if (d->undershoot < 0 || d->undershoot > 255) {
         vsapi->mapSetError(out, "Clamp: \"undershoot\" must be between 0 and 255");
-        vsapi->freeNode(d->node0);
-        vsapi->freeNode(d->node1);
-        vsapi->freeNode(d->node2);
         return;
     }
     
@@ -37620,17 +37518,11 @@ static void VS_CC ClampCreate(
         
         if (n < 0 || n >= d->vi->format.numPlanes) {
             vsapi->mapSetError(out, "Clamp: plane index is out of range");
-            vsapi->freeNode(d->node0);
-            vsapi->freeNode(d->node1);
-            vsapi->freeNode(d->node2);
             return;
         }
         
         if (d->process[n]) {
             vsapi->mapSetError(out, "Clamp: plane specified twice");
-            vsapi->freeNode(d->node0);
-            vsapi->freeNode(d->node1);
-            vsapi->freeNode(d->node2);
             return;
         }
          
@@ -37652,7 +37544,7 @@ static void VS_CC ClampCreate(
     }
     
     VSFilterDependency deps[] = {{d->node0, rpStrictSpatial}, {d->node1, rpStrictSpatial}, {d->node2, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "Clamp", d->vi, ClampGetFrame, ClampFree, fmParallel, deps, 3, d.get(), core);
+    vsapi->createVideoFilter(out, "Clamp", d->vi, ClampGetFrame, FilterFree<ClampData>, fmParallel, deps, 3, d.get(), core);
     d.release();
 }
 
@@ -37662,11 +37554,16 @@ using diff_func = void (*)(
 );
 
 struct DiffData {
-    VSNode* node0;
-    VSNode* node1;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node0 = nullptr;
+    VSNode* node1 = nullptr;
     const VSVideoInfo* vi;
     bool process[3];
     diff_func diff;
+    explicit DiffData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~DiffData() { vsapi->freeNode(node0); vsapi->freeNode(node1); }
 };
 
 static void make_diff_8(
@@ -37794,17 +37691,10 @@ static const VSFrame* VS_CC DiffGetFrame(
     return nullptr;
 }
 
-static void VS_CC DiffFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    DiffData* d = (DiffData*)instanceData;
-    vsapi->freeNode(d->node0);
-    vsapi->freeNode(d->node1);
-    delete d;
-}
-
 static void VS_CC MakeDiffCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<DiffData>();
+    auto d = std::make_unique<DiffData>(vsapi);
     d->node0 = vsapi->mapGetNode(in, "clip0", 0, nullptr);
     d->node1 = vsapi->mapGetNode(in, "clip1", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node0);
@@ -37812,15 +37702,11 @@ static void VS_CC MakeDiffCreate(
     
     if (!is_correct_format(d->vi)) {
         vsapi->mapSetError(out, "MakeDiff: only constant format 8-16bit integer or 32bit float input supported");
-        vsapi->freeNode(d->node0);
-        vsapi->freeNode(d->node1);
         return;
     }
     
     if (!is_same_format(d->vi, vi)) {
         vsapi->mapSetError(out, "MakeDiff: clips must have the same format and number of frames");
-        vsapi->freeNode(d->node0);
-        vsapi->freeNode(d->node1);
         return;
     }
     
@@ -37835,15 +37721,11 @@ static void VS_CC MakeDiffCreate(
         
         if (n < 0 || n >= d->vi->format.numPlanes) {
             vsapi->mapSetError(out, "MakeDiff: plane index is out of range");
-            vsapi->freeNode(d->node0);
-            vsapi->freeNode(d->node1);
             return;
         }
         
         if (d->process[n]) {
             vsapi->mapSetError(out, "MakeDiff: plane specified twice");
-            vsapi->freeNode(d->node0);
-            vsapi->freeNode(d->node1);
             return;
         }
          
@@ -37859,7 +37741,7 @@ static void VS_CC MakeDiffCreate(
     }
     
     VSFilterDependency deps[] = {{d->node0, rpStrictSpatial}, {d->node1, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "MakeDiff", d->vi, DiffGetFrame, DiffFree, fmParallel, deps, 2, d.get(), core);
+    vsapi->createVideoFilter(out, "MakeDiff", d->vi, DiffGetFrame, FilterFree<DiffData>, fmParallel, deps, 2, d.get(), core);
     d.release();
 }
 
@@ -37954,7 +37836,7 @@ static void merge_diff_32(
 static void VS_CC MergeDiffCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<DiffData>();
+    auto d = std::make_unique<DiffData>(vsapi);
     d->node0 = vsapi->mapGetNode(in, "clip0", 0, nullptr);
     d->node1 = vsapi->mapGetNode(in, "clip1", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node0);
@@ -37962,15 +37844,11 @@ static void VS_CC MergeDiffCreate(
     
     if (!is_correct_format(d->vi)) {
         vsapi->mapSetError(out, "MergeDiff: only constant format 8-16bit integer or 32bit float input supported");
-        vsapi->freeNode(d->node0);
-        vsapi->freeNode(d->node1);
         return;
     }
     
     if (!is_same_format(d->vi, vi)) {
         vsapi->mapSetError(out, "MergeDiff: clips must have the same format and number of frames");
-        vsapi->freeNode(d->node0);
-        vsapi->freeNode(d->node1);
         return;
     }
     
@@ -37985,15 +37863,11 @@ static void VS_CC MergeDiffCreate(
         
         if (n < 0 || n >= d->vi->format.numPlanes) {
             vsapi->mapSetError(out, "MergeDiff: plane index is out of range");
-            vsapi->freeNode(d->node0);
-            vsapi->freeNode(d->node1);
             return;
         }
         
         if (d->process[n]) {
             vsapi->mapSetError(out, "MergeDiff: plane specified twice");
-            vsapi->freeNode(d->node0);
-            vsapi->freeNode(d->node1);
             return;
         }
          
@@ -38009,7 +37883,7 @@ static void VS_CC MergeDiffCreate(
     }
     
     VSFilterDependency deps[] = {{d->node0, rpStrictSpatial}, {d->node1, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "MergeDiff", d->vi, DiffGetFrame, DiffFree, fmParallel, deps, 2, d.get(), core);
+    vsapi->createVideoFilter(out, "MergeDiff", d->vi, DiffGetFrame, FilterFree<DiffData>, fmParallel, deps, 2, d.get(), core);
     d.release();
 }
 
@@ -38019,11 +37893,16 @@ using binarize_func = void (*)(
 );
 
 struct BinarizeData {
-    VSNode* node;
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node = nullptr;
     const VSVideoInfo* vi;
     int thr, lo, hi;
     bool process[3];
     binarize_func binarize;
+    explicit BinarizeData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~BinarizeData() { vsapi->freeNode(node); }
 };
 
 static void binarize_8(
@@ -38310,22 +38189,15 @@ static const VSFrame* VS_CC BinarizeGetFrame(
     return nullptr;
 }
 
-static void VS_CC BinarizeFree(void* instanceData, VSCore* core UNUSED, const VSAPI* vsapi) {
-    BinarizeData* d = (BinarizeData*)instanceData;
-    vsapi->freeNode(d->node);
-    delete d;
-}
-
 static void VS_CC BinarizeCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
-    auto d = std::make_unique<BinarizeData>();
+    auto d = std::make_unique<BinarizeData>(vsapi);
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node);
     
     if (!is_correct_format(d->vi)) {
         vsapi->mapSetError(out, "Binarize: only constant format 8-16bit integer or 32bit float input supported");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -38336,7 +38208,6 @@ static void VS_CC BinarizeCreate(
     }
     if (d->thr < 0 || d->thr > 255) {
         vsapi->mapSetError(out, "Binarize: \"thr\" must be between 0 and 255");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -38372,6 +38243,7 @@ static void VS_CC BinarizeCreate(
             d->binarize = binarize_32;
         }
     } else if (mode == "0 x") {
+        d->lo = 0;
         if (d->vi->format.bytesPerSample == 1) {
             d->hi = 0;
             d->binarize = binarize_hi_8;
@@ -38384,6 +38256,7 @@ static void VS_CC BinarizeCreate(
             d->binarize = binarize_hi_32;
         }
     } else if (mode == "x 0") {
+        d->hi = 0;
         if (d->vi->format.bytesPerSample == 1) {
             d->lo = 0;
             d->binarize = binarize_lo_8;
@@ -38426,6 +38299,7 @@ static void VS_CC BinarizeCreate(
             d->binarize = binarize_32;
         }
     } else if (mode == "t x") {
+        d->lo = 0;
         if (d->vi->format.bytesPerSample == 1) {
             d->hi = d->thr;
             d->binarize = binarize_hi_8;
@@ -38438,6 +38312,7 @@ static void VS_CC BinarizeCreate(
             d->binarize = binarize_hi_32;
         }
     } else if (mode == "x t") {
+        d->hi = 0;
         if (d->vi->format.bytesPerSample == 1) {
             d->lo = d->thr;
             d->binarize = binarize_lo_8;
@@ -38450,6 +38325,7 @@ static void VS_CC BinarizeCreate(
             d->binarize = binarize_lo_32;
         }
     } else if (mode == "255 x") {
+        d->lo = 0;
         if (d->vi->format.bytesPerSample == 1) {
             d->hi = 255;
             d->binarize = binarize_hi_8;
@@ -38462,6 +38338,7 @@ static void VS_CC BinarizeCreate(
             d->binarize = binarize_hi_32;
         }
     } else if (mode == "x 255") {
+        d->hi = 0;
         if (d->vi->format.bytesPerSample == 1) {
             d->lo = 255;
             d->binarize = binarize_lo_8;
@@ -38505,7 +38382,6 @@ static void VS_CC BinarizeCreate(
         }
     } else {
         vsapi->mapSetError(out, "Binarize: invalid mode specified");
-        vsapi->freeNode(d->node);
         return;
     }
     
@@ -38520,13 +38396,11 @@ static void VS_CC BinarizeCreate(
         
         if (n < 0 || n >= d->vi->format.numPlanes) {
             vsapi->mapSetError(out, "Binarize: plane index is out of range");
-            vsapi->freeNode(d->node);
             return;
         }
         
         if (d->process[n]) {
             vsapi->mapSetError(out, "Binarize: plane specified twice");
-            vsapi->freeNode(d->node);
             return;
         }
          
@@ -38534,7 +38408,7 @@ static void VS_CC BinarizeCreate(
     }
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "Binarize", d->vi, BinarizeGetFrame, BinarizeFree, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "Binarize", d->vi, BinarizeGetFrame, FilterFree<BinarizeData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
