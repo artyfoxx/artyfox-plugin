@@ -406,13 +406,13 @@ static void VS_CC BitDepthCreate(
     
     int bits = vsapi->mapGetIntSaturated(in, "bits", 0, nullptr);
     
-    if (bits == d->vi.format.bitsPerSample) {
-        vsapi->mapSetError(out, "BitDepth: same \"bits\" as input format is not allowed");
+    if (bits < 8 || (bits > 16 && bits < 32) || bits > 32) {
+        vsapi->mapSetError(out, "BitDepth: \"bits\" must be between 8 and 16 or 32");
         return;
     }
     
-    if (bits < 8 || (bits > 16 && bits < 32) || bits > 32) {
-        vsapi->mapSetError(out, "BitDepth: \"bits\" must be between 8 and 16 or 32");
+    if (bits == d->vi.format.bitsPerSample) {
+        vsapi->mapSetNode(out, "clip", d->node, maReplace);
         return;
     }
     
@@ -592,18 +592,6 @@ static void transfer_shell(
     _mm_sfence();
 }
 
-static void plane_copy(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, size_t size
-) noexcept {
-    const uint8_t* ptrs = (const uint8_t*)srcp;
-    uint8_t* ptrd = (uint8_t*)dstp;
-    
-    for (size_t i = 0; i < size; i += 32) {
-        _mm256_stream_si256((__m256i*)(ptrd + i), _mm256_load_si256((const __m256i*)(ptrs + i)));
-    }
-    _mm_sfence();
-}
-
 static const VSFrame* VS_CC LinearizeGetFrame(
     int n, int activationReason, void* instanceData, void** frameData UNUSED,
     VSFrameContext* frameCtx, VSCore* core, const VSAPI* vsapi
@@ -641,20 +629,23 @@ static const VSFrame* VS_CC LinearizeGetFrame(
             }
         }
         
-        VSFrame* dst = vsapi->newVideoFrame(fi, d->vi->width, d->vi->height, src, core);
+        const int src_planes[] = {0, 1, 2};
+        const VSFrame* src_frames[] = {
+            d->process[0] ? nullptr : src,
+            d->process[1] ? nullptr : src,
+            d->process[2] ? nullptr : src
+        };
+        
+        VSFrame* dst = vsapi->newVideoFrame2(fi, d->vi->width, d->vi->height, src_frames, src_planes, src, core);
         
         for (int plane = 0; plane < fi->numPlanes; plane++) {
-            const float* srcp = (const float*)vsapi->getReadPtr(src, plane);
-            ptrdiff_t src_stride = vsapi->getStride(src, plane) / sizeof(float);
-            float* dstp = (float*)vsapi->getWritePtr(dst, plane);
-            
-            int src_w = vsapi->getFrameWidth(src, plane);
-            int src_h = vsapi->getFrameHeight(src, plane);
-            
             if (d->process[plane]) {
+                const float* srcp = (const float*)vsapi->getReadPtr(src, plane);
+                ptrdiff_t src_stride = vsapi->getStride(src, plane) / sizeof(float);
+                float* dstp = (float*)vsapi->getWritePtr(dst, plane);
+                int src_w = vsapi->getFrameWidth(src, plane);
+                int src_h = vsapi->getFrameHeight(src, plane);
                 transfer_shell(srcp, dstp, transfer, src_stride, src_w, src_h);
-            } else {
-                plane_copy(srcp, dstp, sizeof(float) * src_stride * src_h);
             }
         }
         vsapi->freeFrame(src);
@@ -797,20 +788,23 @@ static const VSFrame* VS_CC TransferGetFrame(
             }
         }
         
-        VSFrame* dst = vsapi->newVideoFrame(fi, d->vi->width, d->vi->height, src, core);
+        const int src_planes[] = {0, 1, 2};
+        const VSFrame* src_frames[] = {
+            d->process[0] ? nullptr : src,
+            d->process[1] ? nullptr : src,
+            d->process[2] ? nullptr : src
+        };
+        
+        VSFrame* dst = vsapi->newVideoFrame2(fi, d->vi->width, d->vi->height, src_frames, src_planes, src, core);
         
         for (int plane = 0; plane < fi->numPlanes; plane++) {
-            const float* srcp = (const float*)vsapi->getReadPtr(src, plane);
-            ptrdiff_t src_stride = vsapi->getStride(src, plane) / sizeof(float);
-            float* dstp = (float*)vsapi->getWritePtr(dst, plane);
-            
-            int src_w = vsapi->getFrameWidth(src, plane);
-            int src_h = vsapi->getFrameHeight(src, plane);
-            
             if (d->process[plane]) {
+                const float* srcp = (const float*)vsapi->getReadPtr(src, plane);
+                ptrdiff_t src_stride = vsapi->getStride(src, plane) / sizeof(float);
+                float* dstp = (float*)vsapi->getWritePtr(dst, plane);
+                int src_w = vsapi->getFrameWidth(src, plane);
+                int src_h = vsapi->getFrameHeight(src, plane);
                 transfer_shell(srcp, dstp, transfer, src_stride, src_w, src_h);
-            } else {
-                plane_copy(srcp, dstp, sizeof(float) * src_stride * src_h);
             }
         }
         vsapi->freeFrame(src);
@@ -2744,13 +2738,11 @@ static const VSFrame* VS_CC ResizeGetFrame(
                         srcp, dstp, src_stride, dst_stride, src_w, src_h, dst_w, sub_w ? chroma_w : d->luma_w,
                         fi->bitsPerSample, range, chroma, transfer_lo, transfer_hi
                     );
-                } else if (d->resize_height) {
+                } else {
                     d->resize_height(
                         srcp, dstp, src_stride, dst_stride, dst_w, src_h, dst_h, sub_h ? chroma_h : d->luma_h,
                         fi->bitsPerSample, range, chroma, transfer_lo, transfer_hi
                     );
-                } else {
-                    plane_copy(srcp, dstp, (size_t)fi->bytesPerSample * src_stride * src_h);
                 }
             }
         } catch (const std::exception& e) {
@@ -3018,6 +3010,11 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
         
         bool process_w = (d->dst_width != d->vi.width || d->real_w != d->vi.width || d->start_w != 0.0);
         bool process_h = (d->dst_height != d->vi.height || d->real_h != d->vi.height || d->start_h != 0.0);
+        
+        if (!process_w && !process_h) {
+            vsapi->mapSetNode(out, "clip", d->node, maReplace);
+            return;
+        }
         
         if (process_w) {
             d->luma_w = d->csr_weights(d->kernel_w, d->vi.width, d->dst_width, d->start_w, d->real_w);
@@ -3456,10 +3453,8 @@ static const VSFrame* VS_CC DescaleGetFrame(
                     descale_height(tmpp, dstp, dst_stride, dst_w, src_h, dst_h, sub_h ? chroma_h : d->luma_h, sub_h ? chroma_b_h : d->luma_b_h);
                 } else if (d->process_w) {
                     descale_width(srcp, dstp, src_stride, dst_stride, src_w, src_h, dst_w, sub_w ? chroma_w : d->luma_w, sub_w ? chroma_b_w : d->luma_b_w);
-                } else if (d->process_h) {
-                    descale_height(srcp, dstp, dst_stride, dst_w, src_h, dst_h, sub_h ? chroma_h : d->luma_h, sub_h ? chroma_b_h : d->luma_b_h);
                 } else {
-                    plane_copy(srcp, dstp, sizeof(float) * src_stride * src_h);
+                    descale_height(srcp, dstp, dst_stride, dst_w, src_h, dst_h, sub_h ? chroma_h : d->luma_h, sub_h ? chroma_b_h : d->luma_b_h);
                 }
             }
         } catch (const std::exception& e) {
@@ -3705,6 +3700,11 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
         
         d->process_w = (d->dst_width != d->vi->width || d->real_w != d->dst_width || d->start_w != 0.0);
         d->process_h = (d->dst_height != d->vi->height || d->real_h != d->dst_height || d->start_h != 0.0);
+        
+        if (!d->process_w && !d->process_h) {
+            vsapi->mapSetNode(out, "clip", d->node, maReplace);
+            return;
+        }
         
         if (d->process_w) {
             csr_t temp = d->csr_weights(d->kernel_w, d->dst_width, d->vi->width, d->start_w, d->real_w);
@@ -8637,7 +8637,7 @@ static inline __m256i simd_mulhi_epu32(__m256i a, __m256i b) noexcept {
     return _mm256_blend_epi32(temp0, temp1, 0b10101010);
 }
 
-// Approximation of unsigned integer division via multiplication and bit shift with one iteration of result adjustment.
+// Approximation of unsigned integer division via multiplication and bit shift with one iteration of result refinement.
 // "x" is the dividend, "y" is the divisor, "z" is the magic number (2 ** 32 / y).
 // Since signed multiplication and comparison are used, the result and divisor must be less than 2 ** 31.
 static inline __m256i simd_magic_div_epu32(__m256i x, __m256i y, __m256i z) noexcept {
@@ -9932,7 +9932,16 @@ static const VSFrame* VS_CC UnsharpMaskGetFrame(
     } else if (activationReason == arAllFramesReady) {
         const VSFrame* src = vsapi->getFrameFilter(n, d->node, frameCtx);
         const VSVideoFormat* fi = vsapi->getVideoFrameFormat(src);
-        VSFrame* dst = vsapi->newVideoFrame(fi, d->vi->width, d->vi->height, src, core);
+        
+        const int src_planes[] = {0, 1, 2};
+        const VSFrame* src_frames[] = {
+            d->process[0] ? nullptr : src,
+            d->process[1] ? nullptr : src,
+            d->process[2] ? nullptr : src
+        };
+        
+        VSFrame* dst = vsapi->newVideoFrame2(fi, d->vi->width, d->vi->height, src_frames, src_planes, src, core);
+        
         void* temp = nullptr;
         
         try {
@@ -9940,12 +9949,12 @@ static const VSFrame* VS_CC UnsharpMaskGetFrame(
             if (!temp) throw std::bad_alloc();
             
             for (int plane = 0; plane < fi->numPlanes; plane++) {
-                const void* srcp = (const void*)vsapi->getReadPtr(src, plane);
-                ptrdiff_t src_stride = vsapi->getStride(src, plane) / fi->bytesPerSample;
-                void* dstp = (void*)vsapi->getWritePtr(dst, plane);
-                int src_w = vsapi->getFrameWidth(src, plane);
-                int src_h = vsapi->getFrameHeight(src, plane);
                 if (d->process[plane]) {
+                    const void* srcp = (const void*)vsapi->getReadPtr(src, plane);
+                    ptrdiff_t src_stride = vsapi->getStride(src, plane) / fi->bytesPerSample;
+                    void* dstp = (void*)vsapi->getWritePtr(dst, plane);
+                    int src_w = vsapi->getFrameWidth(src, plane);
+                    int src_h = vsapi->getFrameHeight(src, plane);
                     d->blur_v(srcp, temp, src_w, src_h, src_stride, d->radius, d->rounding);
                     d->blur_h(temp, dstp, src_w, src_h, src_stride, d->radius, d->rounding);
                     for (int i = 1; i < d->passes; i++) {
@@ -9953,8 +9962,6 @@ static const VSFrame* VS_CC UnsharpMaskGetFrame(
                         d->blur_h(temp, dstp, src_w, src_h, src_stride, d->radius, d->rounding);
                     }
                     d->unsharp(srcp, dstp, src_w, src_h, src_stride, d->strength, d->threshold, fi->bitsPerSample);
-                } else {
-                    plane_copy(srcp, dstp, (size_t)fi->bytesPerSample * src_stride * src_h);
                 }
             }
         } catch (const std::exception& e) {
@@ -19815,19 +19822,25 @@ static const VSFrame* VS_CC MedianBlurGetFrame(
     } else if (activationReason == arAllFramesReady) {
         const VSFrame* src = vsapi->getFrameFilter(n, d->node, frameCtx);
         const VSVideoFormat* fi = vsapi->getVideoFrameFormat(src);
-        VSFrame* dst = vsapi->newVideoFrame(fi, d->vi->width, d->vi->height, src, core);
+        
+        const int src_planes[] = {0, 1, 2};
+        const VSFrame* src_frames[] = {
+            d->process[0] ? nullptr : src,
+            d->process[1] ? nullptr : src,
+            d->process[2] ? nullptr : src
+        };
+        
+        VSFrame* dst = vsapi->newVideoFrame2(fi, d->vi->width, d->vi->height, src_frames, src_planes, src, core);
         
         try {
             for (int plane = 0; plane < fi->numPlanes; plane++) {
-                const void* srcp = (const void*)vsapi->getReadPtr(src, plane);
-                ptrdiff_t src_stride = vsapi->getStride(src, plane) / fi->bytesPerSample;
-                void* dstp = (void*)vsapi->getWritePtr(dst, plane);
-                int src_w = vsapi->getFrameWidth(src, plane);
-                int src_h = vsapi->getFrameHeight(src, plane);
                 if (d->process[plane]) {
+                    const void* srcp = (const void*)vsapi->getReadPtr(src, plane);
+                    ptrdiff_t src_stride = vsapi->getStride(src, plane) / fi->bytesPerSample;
+                    void* dstp = (void*)vsapi->getWritePtr(dst, plane);
+                    int src_w = vsapi->getFrameWidth(src, plane);
+                    int src_h = vsapi->getFrameHeight(src, plane);
                     d->median_blur(srcp, dstp, src_w, src_h, src_stride, d->radius);
-                } else {
-                    plane_copy(srcp, dstp, (size_t)fi->bytesPerSample * src_stride * src_h);
                 }
             }
         } catch (const std::exception& e) {
@@ -22721,54 +22734,6 @@ static void remove_grain_mode30_32(
     _mm256_storeu_ps(ptrd + x, _mm256_max_ps(_mm256_min_ps(pix1_1, lo), hi));
 }
 
-static void remove_grain_copy_8(
-    remove_grain_mode_func mode UNUSED, const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp,
-    int src_w, int src_h, ptrdiff_t stride
-) noexcept {
-    const uint8_t* ptrs = (const uint8_t*)srcp;
-    uint8_t* ptrd = (uint8_t*)dstp;
-    
-    for (int y = 0; y < src_h; y++) {
-        for (int x = 0; x < src_w; x += 32) {
-            _mm256_store_si256((__m256i*)(ptrd + x), _mm256_load_si256((const __m256i*)(ptrs + x)));
-        }
-        ptrs += stride;
-        ptrd += stride;
-    }
-}
-
-static void remove_grain_copy_16(
-    remove_grain_mode_func mode UNUSED, const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp,
-    int src_w, int src_h, ptrdiff_t stride
-) noexcept {
-    const uint16_t* ptrs = (const uint16_t*)srcp;
-    uint16_t* ptrd = (uint16_t*)dstp;
-    
-    for (int y = 0; y < src_h; y++) {
-        for (int x = 0; x < src_w; x += 16) {
-            _mm256_store_si256((__m256i*)(ptrd + x), _mm256_load_si256((const __m256i*)(ptrs + x)));
-        }
-        ptrs += stride;
-        ptrd += stride;
-    }
-}
-
-static void remove_grain_copy_32(
-    remove_grain_mode_func mode UNUSED, const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp,
-    int src_w, int src_h, ptrdiff_t stride
-) noexcept {
-    const float* ptrs = (const float*)srcp;
-    float* ptrd = (float*)dstp;
-    
-    for (int y = 0; y < src_h; y++) {
-        for (int x = 0; x < src_w; x += 8) {
-            _mm256_store_ps(ptrd + x, _mm256_load_ps(ptrs + x));
-        }
-        ptrs += stride;
-        ptrd += stride;
-    }
-}
-
 static void remove_grain_std_8(
     remove_grain_mode_func mode, const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp,
     int src_w, int src_h, ptrdiff_t stride
@@ -23068,15 +23033,25 @@ static const VSFrame* VS_CC RemoveGrainGetFrame(
     } else if (activationReason == arAllFramesReady) {
         const VSFrame* src = vsapi->getFrameFilter(n, d->node, frameCtx);
         const VSVideoFormat* fi = vsapi->getVideoFrameFormat(src);
-        VSFrame* dst = vsapi->newVideoFrame(fi, d->vi->width, d->vi->height, src, core);
+        
+        const int src_planes[] = {0, 1, 2};
+        const VSFrame* src_frames[] = {
+            d->shell[0] ? nullptr : src,
+            d->shell[1] ? nullptr : src,
+            d->shell[2] ? nullptr : src
+        };
+        
+        VSFrame* dst = vsapi->newVideoFrame2(fi, d->vi->width, d->vi->height, src_frames, src_planes, src, core);
         
         for (int plane = 0; plane < fi->numPlanes; plane++) {
-            const void* srcp = (const void*)vsapi->getReadPtr(src, plane);
-            ptrdiff_t src_stride = vsapi->getStride(src, plane) / fi->bytesPerSample;
-            void* dstp = (void*)vsapi->getWritePtr(dst, plane);
-            int src_w = vsapi->getFrameWidth(src, plane);
-            int src_h = vsapi->getFrameHeight(src, plane);
-            d->shell[plane](d->mode[plane], srcp, dstp, src_w, src_h, src_stride);
+            if (d->shell[plane]) {
+                const void* srcp = (const void*)vsapi->getReadPtr(src, plane);
+                ptrdiff_t src_stride = vsapi->getStride(src, plane) / fi->bytesPerSample;
+                void* dstp = (void*)vsapi->getWritePtr(dst, plane);
+                int src_w = vsapi->getFrameWidth(src, plane);
+                int src_h = vsapi->getFrameHeight(src, plane);
+                d->shell[plane](d->mode[plane], srcp, dstp, src_w, src_h, src_stride);
+            }
         }
         
         vsapi->freeFrame(src);
@@ -23117,7 +23092,7 @@ static void VS_CC RemoveGrainCreate(
         }
         if (d->vi->format.bytesPerSample == 1) {
             switch (mode[i]) {
-                case 0: d->shell[i] = remove_grain_copy_8; d->mode[i] = nullptr; break;
+                case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
                 case 1: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode01_8; break;
                 case 2: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode02_8; break;
                 case 3: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode03_8; break;
@@ -23148,11 +23123,11 @@ static void VS_CC RemoveGrainCreate(
                 case 28: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode28_8; break;
                 case 29: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode29_8; break;
                 case 30: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode30_8; break;
-                default: d->shell[i] = remove_grain_copy_8; d->mode[i] = nullptr; break;
+                default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
             }
         } else if (d->vi->format.bytesPerSample == 2) {
             switch (mode[i]) {
-                case 0: d->shell[i] = remove_grain_copy_16; d->mode[i] = nullptr; break;
+                case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
                 case 1: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode01_16; break;
                 case 2: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode02_16; break;
                 case 3: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode03_16; break;
@@ -23183,11 +23158,11 @@ static void VS_CC RemoveGrainCreate(
                 case 28: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode28_16; break;
                 case 29: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode29_16; break;
                 case 30: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode30_16; break;
-                default: d->shell[i] = remove_grain_copy_16; d->mode[i] = nullptr; break;
+                default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
             }
         } else {
             switch (mode[i]) {
-                case 0: d->shell[i] = remove_grain_copy_32; d->mode[i] = nullptr; break;
+                case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
                 case 1: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode01_32; break;
                 case 2: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode02_32; break;
                 case 3: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode03_32; break;
@@ -23218,9 +23193,14 @@ static void VS_CC RemoveGrainCreate(
                 case 28: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode28_32; break;
                 case 29: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode29_32; break;
                 case 30: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode30_32; break;
-                default: d->shell[i] = remove_grain_copy_32; d->mode[i] = nullptr; break;
+                default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
             }
         }
+    }
+    
+    if (!d->shell[0] && !d->shell[1] && !d->shell[2]) {
+        vsapi->mapSetNode(out, "clip", d->node, maReplace);
+        return;
     }
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
@@ -26021,54 +26001,6 @@ static void repair_mode28_32(
     _mm256_storeu_ps(ptrd + x, temp);
 }
 
-static void repair_copy_8(
-    repair_mode_func mode UNUSED, const void* VS_RESTRICT srcp0, const void* VS_RESTRICT srcp1 UNUSED, void* VS_RESTRICT dstp,
-    int src_w, int src_h, ptrdiff_t stride
-) noexcept {
-    const uint8_t* ptrs0 = (const uint8_t*)srcp0;
-    uint8_t* ptrd = (uint8_t*)dstp;
-    
-    for (int y = 0; y < src_h; y++) {
-        for (int x = 0; x < src_w; x += 32) {
-            _mm256_store_si256((__m256i*)(ptrd + x), _mm256_load_si256((const __m256i*)(ptrs0 + x)));
-        }
-        ptrs0 += stride;
-        ptrd += stride;
-    }
-}
-
-static void repair_copy_16(
-    repair_mode_func mode UNUSED, const void* VS_RESTRICT srcp0, const void* VS_RESTRICT srcp1 UNUSED, void* VS_RESTRICT dstp,
-    int src_w, int src_h, ptrdiff_t stride
-) noexcept {
-    const uint16_t* ptrs0 = (const uint16_t*)srcp0;
-    uint16_t* ptrd = (uint16_t*)dstp;
-    
-    for (int y = 0; y < src_h; y++) {
-        for (int x = 0; x < src_w; x += 16) {
-            _mm256_store_si256((__m256i*)(ptrd + x), _mm256_load_si256((const __m256i*)(ptrs0 + x)));
-        }
-        ptrs0 += stride;
-        ptrd += stride;
-    }
-}
-
-static void repair_copy_32(
-    repair_mode_func mode UNUSED, const void* VS_RESTRICT srcp0, const void* VS_RESTRICT srcp1 UNUSED, void* VS_RESTRICT dstp,
-    int src_w, int src_h, ptrdiff_t stride
-) noexcept {
-    const float* ptrs0 = (const float*)srcp0;
-    float* ptrd = (float*)dstp;
-    
-    for (int y = 0; y < src_h; y++) {
-        for (int x = 0; x < src_w; x += 8) {
-            _mm256_store_ps(ptrd + x, _mm256_load_ps(ptrs0 + x));
-        }
-        ptrs0 += stride;
-        ptrd += stride;
-    }
-}
-
 static void repair_std_8(
     repair_mode_func mode, const void* VS_RESTRICT srcp0, const void* VS_RESTRICT srcp1, void* VS_RESTRICT dstp,
     int src_w, int src_h, ptrdiff_t stride
@@ -26175,16 +26107,26 @@ static const VSFrame* VS_CC RepairGetFrame(
         const VSFrame* src0 = vsapi->getFrameFilter(n, d->node0, frameCtx);
         const VSFrame* src1 = vsapi->getFrameFilter(n, d->node1, frameCtx);
         const VSVideoFormat* fi = vsapi->getVideoFrameFormat(src0);
-        VSFrame* dst = vsapi->newVideoFrame(fi, d->vi->width, d->vi->height, src0, core);
+        
+        const int src_planes[] = {0, 1, 2};
+        const VSFrame* src_frames[] = {
+            d->shell[0] ? nullptr : src0,
+            d->shell[1] ? nullptr : src0,
+            d->shell[2] ? nullptr : src0
+        };
+        
+        VSFrame* dst = vsapi->newVideoFrame2(fi, d->vi->width, d->vi->height, src_frames, src_planes, src0, core);
         
         for (int plane = 0; plane < fi->numPlanes; plane++) {
-            const void* srcp0 = (const void*)vsapi->getReadPtr(src0, plane);
-            const void* srcp1 = (const void*)vsapi->getReadPtr(src1, plane);
-            ptrdiff_t src_stride = vsapi->getStride(src0, plane) / fi->bytesPerSample;
-            void* dstp = (void*)vsapi->getWritePtr(dst, plane);
-            int src_w = vsapi->getFrameWidth(src0, plane);
-            int src_h = vsapi->getFrameHeight(src0, plane);
-            d->shell[plane](d->mode[plane], srcp0, srcp1, dstp, src_w, src_h, src_stride);
+            if (d->shell[plane]) {
+                const void* srcp0 = (const void*)vsapi->getReadPtr(src0, plane);
+                const void* srcp1 = (const void*)vsapi->getReadPtr(src1, plane);
+                ptrdiff_t src_stride = vsapi->getStride(src0, plane) / fi->bytesPerSample;
+                void* dstp = (void*)vsapi->getWritePtr(dst, plane);
+                int src_w = vsapi->getFrameWidth(src0, plane);
+                int src_h = vsapi->getFrameHeight(src0, plane);
+                d->shell[plane](d->mode[plane], srcp0, srcp1, dstp, src_w, src_h, src_stride);
+            }
         }
         
         vsapi->freeFrame(src1);
@@ -26233,7 +26175,7 @@ static void VS_CC RepairCreate(
         }
         if (d->vi->format.bytesPerSample == 1) {
             switch (mode[i]) {
-                case 0: d->shell[i] = repair_copy_8; d->mode[i] = nullptr; break;
+                case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
                 case 1: d->shell[i] = repair_std_8; d->mode[i] = repair_mode01_8; break;
                 case 2: d->shell[i] = repair_std_8; d->mode[i] = repair_mode02_8; break;
                 case 3: d->shell[i] = repair_std_8; d->mode[i] = repair_mode03_8; break;
@@ -26258,15 +26200,15 @@ static void VS_CC RepairCreate(
                 case 22: d->shell[i] = repair_std_8; d->mode[i] = repair_mode22_8; break;
                 case 23: d->shell[i] = repair_std_8; d->mode[i] = repair_mode23_8; break;
                 case 24: d->shell[i] = repair_std_8; d->mode[i] = repair_mode24_8; break;
-                case 25: d->shell[i] = repair_copy_8; d->mode[i] = nullptr; break;
+                case 25: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
                 case 26: d->shell[i] = repair_std_8; d->mode[i] = repair_mode26_8; break;
                 case 27: d->shell[i] = repair_std_8; d->mode[i] = repair_mode27_8; break;
                 case 28: d->shell[i] = repair_std_8; d->mode[i] = repair_mode28_8; break;
-                default: d->shell[i] = repair_copy_8; d->mode[i] = nullptr; break;
+                default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
             }
         } else if (d->vi->format.bytesPerSample == 2) {
             switch (mode[i]) {
-                case 0: d->shell[i] = repair_copy_16; d->mode[i] = nullptr; break;
+                case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
                 case 1: d->shell[i] = repair_std_16; d->mode[i] = repair_mode01_16; break;
                 case 2: d->shell[i] = repair_std_16; d->mode[i] = repair_mode02_16; break;
                 case 3: d->shell[i] = repair_std_16; d->mode[i] = repair_mode03_16; break;
@@ -26291,15 +26233,15 @@ static void VS_CC RepairCreate(
                 case 22: d->shell[i] = repair_std_16; d->mode[i] = repair_mode22_16; break;
                 case 23: d->shell[i] = repair_std_16; d->mode[i] = repair_mode23_16; break;
                 case 24: d->shell[i] = repair_std_16; d->mode[i] = repair_mode24_16; break;
-                case 25: d->shell[i] = repair_copy_16; d->mode[i] = nullptr; break;
+                case 25: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
                 case 26: d->shell[i] = repair_std_16; d->mode[i] = repair_mode26_16; break;
                 case 27: d->shell[i] = repair_std_16; d->mode[i] = repair_mode27_16; break;
                 case 28: d->shell[i] = repair_std_16; d->mode[i] = repair_mode28_16; break;
-                default: d->shell[i] = repair_copy_16; d->mode[i] = nullptr; break;
+                default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
             }
         } else {
             switch (mode[i]) {
-                case 0: d->shell[i] = repair_copy_32; d->mode[i] = nullptr; break;
+                case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
                 case 1: d->shell[i] = repair_std_32; d->mode[i] = repair_mode01_32; break;
                 case 2: d->shell[i] = repair_std_32; d->mode[i] = repair_mode02_32; break;
                 case 3: d->shell[i] = repair_std_32; d->mode[i] = repair_mode03_32; break;
@@ -26324,13 +26266,18 @@ static void VS_CC RepairCreate(
                 case 22: d->shell[i] = repair_std_32; d->mode[i] = repair_mode22_32; break;
                 case 23: d->shell[i] = repair_std_32; d->mode[i] = repair_mode23_32; break;
                 case 24: d->shell[i] = repair_std_32; d->mode[i] = repair_mode24_32; break;
-                case 25: d->shell[i] = repair_copy_32; d->mode[i] = nullptr; break;
+                case 25: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
                 case 26: d->shell[i] = repair_std_32; d->mode[i] = repair_mode26_32; break;
                 case 27: d->shell[i] = repair_std_32; d->mode[i] = repair_mode27_32; break;
                 case 28: d->shell[i] = repair_std_32; d->mode[i] = repair_mode28_32; break;
-                default: d->shell[i] = repair_copy_32; d->mode[i] = nullptr; break;
+                default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
             }
         }
+    }
+    
+    if (!d->shell[0] && !d->shell[1] && !d->shell[2]) {
+        vsapi->mapSetNode(out, "clip", d->node0, maReplace);
+        return;
     }
     
     VSFilterDependency deps[] = {{d->node0, rpStrictSpatial}, {d->node1, rpStrictSpatial}};
@@ -33040,19 +32987,25 @@ static const VSFrame* VS_CC ConvolutionGetFrame(
     } else if (activationReason == arAllFramesReady) {
         const VSFrame* src = vsapi->getFrameFilter(n, d->node, frameCtx);
         const VSVideoFormat* fi = vsapi->getVideoFrameFormat(src);
-        VSFrame* dst = vsapi->newVideoFrame(fi, d->vi->width, d->vi->height, src, core);
+        
+        const int src_planes[] = {0, 1, 2};
+        const VSFrame* src_frames[] = {
+            d->process[0] ? nullptr : src,
+            d->process[1] ? nullptr : src,
+            d->process[2] ? nullptr : src
+        };
+        
+        VSFrame* dst = vsapi->newVideoFrame2(fi, d->vi->width, d->vi->height, src_frames, src_planes, src, core);
         
         try {
             for (int plane = 0; plane < fi->numPlanes; plane++) {
-                const void* srcp = (const void*)vsapi->getReadPtr(src, plane);
-                ptrdiff_t src_stride = vsapi->getStride(src, plane) / fi->bytesPerSample;
-                void* dstp = (void*)vsapi->getWritePtr(dst, plane);
-                int src_w = vsapi->getFrameWidth(src, plane);
-                int src_h = vsapi->getFrameHeight(src, plane);
                 if (d->process[plane]) {
+                    const void* srcp = (const void*)vsapi->getReadPtr(src, plane);
+                    ptrdiff_t src_stride = vsapi->getStride(src, plane) / fi->bytesPerSample;
+                    void* dstp = (void*)vsapi->getWritePtr(dst, plane);
+                    int src_w = vsapi->getFrameWidth(src, plane);
+                    int src_h = vsapi->getFrameHeight(src, plane);
                     d->convolution(srcp, dstp, src_w, src_h, src_stride, d->div, d->weights, d->sat, fi->bitsPerSample);
-                } else {
-                    plane_copy(srcp, dstp, (size_t)fi->bytesPerSample * src_stride * src_h);
                 }
             }
         } catch (const std::exception& e) {
@@ -34438,18 +34391,24 @@ static const VSFrame* VS_CC XXpandGetFrame(
     } else if (activationReason == arAllFramesReady) {
         const VSFrame* src = vsapi->getFrameFilter(n, d->node, frameCtx);
         const VSVideoFormat* fi = vsapi->getVideoFrameFormat(src);
-        VSFrame* dst = vsapi->newVideoFrame(fi, d->vi->width, d->vi->height, src, core);
+        
+        const int src_planes[] = {0, 1, 2};
+        const VSFrame* src_frames[] = {
+            d->process[0] ? nullptr : src,
+            d->process[1] ? nullptr : src,
+            d->process[2] ? nullptr : src
+        };
+        
+        VSFrame* dst = vsapi->newVideoFrame2(fi, d->vi->width, d->vi->height, src_frames, src_planes, src, core);
         
         for (int plane = 0; plane < fi->numPlanes; plane++) {
-            const void* srcp = (const void*)vsapi->getReadPtr(src, plane);
-            ptrdiff_t src_stride = vsapi->getStride(src, plane) / fi->bytesPerSample;
-            void* dstp = (void*)vsapi->getWritePtr(dst, plane);
-            int src_w = vsapi->getFrameWidth(src, plane);
-            int src_h = vsapi->getFrameHeight(src, plane);
             if (d->process[plane]) {
+                const void* srcp = (const void*)vsapi->getReadPtr(src, plane);
+                ptrdiff_t src_stride = vsapi->getStride(src, plane) / fi->bytesPerSample;
+                void* dstp = (void*)vsapi->getWritePtr(dst, plane);
+                int src_w = vsapi->getFrameWidth(src, plane);
+                int src_h = vsapi->getFrameHeight(src, plane);
                 d->xxpand(srcp, dstp, src_w, src_h, src_stride, d->thr, d->mode);
-            } else {
-                plane_copy(srcp, dstp, (size_t)fi->bytesPerSample * src_stride * src_h);
             }
         }
         
@@ -36503,18 +36462,24 @@ static const VSFrame* VS_CC XXflateGetFrame(
     } else if (activationReason == arAllFramesReady) {
         const VSFrame* src = vsapi->getFrameFilter(n, d->node, frameCtx);
         const VSVideoFormat* fi = vsapi->getVideoFrameFormat(src);
-        VSFrame* dst = vsapi->newVideoFrame(fi, d->vi->width, d->vi->height, src, core);
+        
+        const int src_planes[] = {0, 1, 2};
+        const VSFrame* src_frames[] = {
+            d->process[0] ? nullptr : src,
+            d->process[1] ? nullptr : src,
+            d->process[2] ? nullptr : src
+        };
+        
+        VSFrame* dst = vsapi->newVideoFrame2(fi, d->vi->width, d->vi->height, src_frames, src_planes, src, core);
         
         for (int plane = 0; plane < fi->numPlanes; plane++) {
-            const void* srcp = (const void*)vsapi->getReadPtr(src, plane);
-            ptrdiff_t src_stride = vsapi->getStride(src, plane) / fi->bytesPerSample;
-            void* dstp = (void*)vsapi->getWritePtr(dst, plane);
-            int src_w = vsapi->getFrameWidth(src, plane);
-            int src_h = vsapi->getFrameHeight(src, plane);
             if (d->process[plane]) {
+                const void* srcp = (const void*)vsapi->getReadPtr(src, plane);
+                ptrdiff_t src_stride = vsapi->getStride(src, plane) / fi->bytesPerSample;
+                void* dstp = (void*)vsapi->getWritePtr(dst, plane);
+                int src_w = vsapi->getFrameWidth(src, plane);
+                int src_h = vsapi->getFrameHeight(src, plane);
                 d->xxflate(srcp, dstp, src_w, src_h, src_stride, d->thr);
-            } else {
-                plane_copy(srcp, dstp, (size_t)fi->bytesPerSample * src_stride * src_h);
             }
         }
         
@@ -37442,20 +37407,26 @@ static const VSFrame* VS_CC ClampGetFrame(
         const VSFrame* src1 = vsapi->getFrameFilter(n, d->node1, frameCtx);
         const VSFrame* src2 = vsapi->getFrameFilter(n, d->node2, frameCtx);
         const VSVideoFormat* fi = vsapi->getVideoFrameFormat(src0);
-        VSFrame* dst = vsapi->newVideoFrame(fi, d->vi->width, d->vi->height, src0, core);
+        
+        const int src_planes[] = {0, 1, 2};
+        const VSFrame* src_frames[] = {
+            d->process[0] ? nullptr : src0,
+            d->process[1] ? nullptr : src0,
+            d->process[2] ? nullptr : src0
+        };
+        
+        VSFrame* dst = vsapi->newVideoFrame2(fi, d->vi->width, d->vi->height, src_frames, src_planes, src0, core);
         
         for (int plane = 0; plane < fi->numPlanes; plane++) {
-            const void* srcp0 = (const void*)vsapi->getReadPtr(src0, plane);
-            const void* srcp1 = (const void*)vsapi->getReadPtr(src1, plane);
-            const void* srcp2 = (const void*)vsapi->getReadPtr(src2, plane);
-            ptrdiff_t src_stride = vsapi->getStride(src0, plane) / fi->bytesPerSample;
-            void* dstp = (void*)vsapi->getWritePtr(dst, plane);
-            int src_w = vsapi->getFrameWidth(src0, plane);
-            int src_h = vsapi->getFrameHeight(src0, plane);
             if (d->process[plane]) {
+                const void* srcp0 = (const void*)vsapi->getReadPtr(src0, plane);
+                const void* srcp1 = (const void*)vsapi->getReadPtr(src1, plane);
+                const void* srcp2 = (const void*)vsapi->getReadPtr(src2, plane);
+                ptrdiff_t src_stride = vsapi->getStride(src0, plane) / fi->bytesPerSample;
+                void* dstp = (void*)vsapi->getWritePtr(dst, plane);
+                int src_w = vsapi->getFrameWidth(src0, plane);
+                int src_h = vsapi->getFrameHeight(src0, plane);
                 d->clamp(srcp0, srcp1, srcp2, dstp, src_w, src_h, src_stride, d->overshoot, d->undershoot);
-            } else {
-                plane_copy(srcp0, dstp, (size_t)fi->bytesPerSample * src_stride * src_h);
             }
         }
         
@@ -37667,20 +37638,26 @@ static const VSFrame* VS_CC DiffGetFrame(
         const VSFrame* src0 = vsapi->getFrameFilter(n, d->node0, frameCtx);
         const VSFrame* src1 = vsapi->getFrameFilter(n, d->node1, frameCtx);
         const VSVideoFormat* fi = vsapi->getVideoFrameFormat(src0);
-        VSFrame* dst = vsapi->newVideoFrame(fi, d->vi->width, d->vi->height, src0, core);
+        
+        const int src_planes[] = {0, 1, 2};
+        const VSFrame* src_frames[] = {
+            d->process[0] ? nullptr : src0,
+            d->process[1] ? nullptr : src0,
+            d->process[2] ? nullptr : src0
+        };
+        
+        VSFrame* dst = vsapi->newVideoFrame2(fi, d->vi->width, d->vi->height, src_frames, src_planes, src0, core);
         
         for (int plane = 0; plane < fi->numPlanes; plane++) {
-            const void* srcp0 = (const void*)vsapi->getReadPtr(src0, plane);
-            const void* srcp1 = (const void*)vsapi->getReadPtr(src1, plane);
-            ptrdiff_t src_stride = vsapi->getStride(src0, plane) / fi->bytesPerSample;
-            void* dstp = (void*)vsapi->getWritePtr(dst, plane);
-            int src_w = vsapi->getFrameWidth(src0, plane);
-            int src_h = vsapi->getFrameHeight(src0, plane);
-            int ctx = (fi->sampleType == stInteger) ? fi->bitsPerSample : ((fi->colorFamily == cfYUV) ? plane : 0);
             if (d->process[plane]) {
+                const void* srcp0 = (const void*)vsapi->getReadPtr(src0, plane);
+                const void* srcp1 = (const void*)vsapi->getReadPtr(src1, plane);
+                ptrdiff_t src_stride = vsapi->getStride(src0, plane) / fi->bytesPerSample;
+                void* dstp = (void*)vsapi->getWritePtr(dst, plane);
+                int src_w = vsapi->getFrameWidth(src0, plane);
+                int src_h = vsapi->getFrameHeight(src0, plane);
+                int ctx = (fi->sampleType == stInteger) ? fi->bitsPerSample : ((fi->colorFamily == cfYUV) ? plane : 0);
                 d->diff(srcp0, srcp1, dstp, src_w, src_h, src_stride, ctx);
-            } else {
-                plane_copy(srcp0, dstp, (size_t)fi->bytesPerSample * src_stride * src_h);
             }
         }
         
@@ -38168,18 +38145,24 @@ static const VSFrame* VS_CC BinarizeGetFrame(
     } else if (activationReason == arAllFramesReady) {
         const VSFrame* src = vsapi->getFrameFilter(n, d->node, frameCtx);
         const VSVideoFormat* fi = vsapi->getVideoFrameFormat(src);
-        VSFrame* dst = vsapi->newVideoFrame(fi, d->vi->width, d->vi->height, src, core);
+        
+        const int src_planes[] = {0, 1, 2};
+        const VSFrame* src_frames[] = {
+            d->process[0] ? nullptr : src,
+            d->process[1] ? nullptr : src,
+            d->process[2] ? nullptr : src
+        };
+        
+        VSFrame* dst = vsapi->newVideoFrame2(fi, d->vi->width, d->vi->height, src_frames, src_planes, src, core);
         
         for (int plane = 0; plane < fi->numPlanes; plane++) {
-            const void* srcp = (const void*)vsapi->getReadPtr(src, plane);
-            ptrdiff_t src_stride = vsapi->getStride(src, plane) / fi->bytesPerSample;
-            void* dstp = (void*)vsapi->getWritePtr(dst, plane);
-            int src_w = vsapi->getFrameWidth(src, plane);
-            int src_h = vsapi->getFrameHeight(src, plane);
             if (d->process[plane]) {
+                const void* srcp = (const void*)vsapi->getReadPtr(src, plane);
+                ptrdiff_t src_stride = vsapi->getStride(src, plane) / fi->bytesPerSample;
+                void* dstp = (void*)vsapi->getWritePtr(dst, plane);
+                int src_w = vsapi->getFrameWidth(src, plane);
+                int src_h = vsapi->getFrameHeight(src, plane);
                 d->binarize(srcp, dstp, src_w, src_h, src_stride, d->thr, d->lo, d->hi);
-            } else {
-                plane_copy(srcp, dstp, (size_t)fi->bytesPerSample * src_stride * src_h);
             }
         }
         
