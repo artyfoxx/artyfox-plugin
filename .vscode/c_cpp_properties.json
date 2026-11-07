@@ -12,7 +12,7 @@
                 "_UNICODE"
             ],
             "cStandard": "c23",
-            "cppStandard": "c++26",
+            "cppStandard": "c++23",
             "intelliSenseMode": "windows-clang-x64",
             "compilerPath": "C:/msys64/ucrt64/bin/clang++.exe",
             "compilerArgs": [
