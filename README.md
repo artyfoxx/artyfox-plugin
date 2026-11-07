@@ -8,6 +8,7 @@ The library is written using AVX2 and FMA3 intrinsics, so processors older than 
 * [**Transfer**](#transfer)
 * [**Resize**](#resize)
 * [**Descale**](#descale)
+* [**Convert**](#convert)
 * [**Mean**](#mean)
 * [**Metric**](#metric)
 * [**FixBorder**](#fixborder)
@@ -27,43 +28,51 @@ The library is written using AVX2 and FMA3 intrinsics, so processors older than 
 * [**Binarize**](#binarize)
 
 ## BitDepth
-`artyfox.BitDepth(clip clip, int bits[, bool range="_Range" frame property])`
+`artyfox.BitDepth(clip clip, int bits[, int range="_Range" frame property])`
 
 Converting the bit depth of a clip.
 * `clip`: Source clip to be converted to bit depth. Must be RGB, YUV or GRAY. 8-16-bit integer or 32-bit float sample type.
 * `bits`: The bit depth of the target clip. It can be from `8` to `16` or `32`. When converting from integer to float or vice versa, a color range conversion may also occur, since in the 32-bit float format, the concept of a limited range does not exist. Conversion between integers occurs without regard to range. Downconversion of bit depth from float to integer is done by banker's rounding (half to even), from integer to integer by arithmetic rounding (half up).
-* `range`: Specifies the range to use. `True` - full range, `False` - limited range. By default, it is taken from the `"_Range"` frame property.
+* `range`: Specifies the range to use. `vs.RANGE_FULL` - full range, `vs.RANGE_LIMITED` - limited range. By default, it is taken from the `"_Range"` frame property.
 
 ## Linearize
-`artyfox.Linearize(clip clip[, str gamma="_Transfer" frame property])`
+`artyfox.Linearize(clip clip[, int gamma="_Transfer" frame property])`
 
 Inverse transfer function (linearization) of the specified color space. For YUV, a simplified procedure is used, based on the assumption that the chroma is much less sensitive to gamma correction than the luma.
 It is used for subsequent mathematically correct operations with video in linear color space, such as convolution or resizing.
 * `clip`: Source clip to linearize. Must be RGB, YUV or GRAY. 32-bit float sample type only. The range must be converted to full.
 * `gamma`: The transfer function that was applied to the video and that needs to be inverted. By default, it is taken from the `"_Transfer"` frame property. Possible values:
-  * `srgb`: `sRGB` inverse transfer function.
-  * `smpte170m`: `SMPTE 170M`, `BT.601`, `BT.709` and `BT.2020` inverse transfer functions.
-  * `adobe`: `Adobe RGB` and `opRGB` inverse transfer functions.
-  * `dcip3`: `DCI-P3` inverse transfer function.
-  * `smpte240m`: `SMPTE 240M` inverse transfer function.
-  * `smpte2084`: `SMPTE 2084` (`HDR PQ`) inverse transfer function.
+  * `vs.TRANSFER_BT709`: `BT.709-6` inverse transfer function.
+  * `vs.TRANSFER_BT470_M`: `BT.470-6 System M` inverse transfer function.
+  * `vs.TRANSFER_BT470_BG`: `BT.470-6 System B, G` inverse transfer function.
+  * `vs.TRANSFER_BT601`: `BT.601-7` and `SMPTE ST 170` inverse transfer function.
+  * `vs.TRANSFER_ST240_M`: `SMPTE ST 240M` inverse transfer function.
+  * `vs.TRANSFER_IEC_61966_2_4`: `xvYCC` inverse transfer function.
+  * `vs.TRANSFER_IEC_61966_2_1`: `sRGB` inverse transfer function.
+  * `vs.TRANSFER_BT2020_10`: `BT.2020` inverse transfer function.
+  * `vs.TRANSFER_BT2020_12`: `BT.2020` inverse transfer function.
+  * `vs.TRANSFER_ST2084`: `SMPTE ST 2084` (`HDR PQ`) inverse transfer function.
 
 ## Transfer
-`artyfox.Transfer(clip clip[, str gamma="_Transfer" frame property])`
+`artyfox.Transfer(clip clip[, int gamma="_Transfer" frame property])`
 
 Transfer function (gamma correction) to the specified color space. For YUV, a simplified procedure is used, based on the assumption that the chroma is much less sensitive to gamma correction than the luma.
 It is used for subsequent mathematically correct operations with video in linear color space, such as convolution or resizing.
 * `clip`: Source clip for gamma correction. Must be RGB, YUV or GRAY. 32-bit float sample type only. The range must be converted to full.
 * `gamma`: The transfer function to be applied to the video. By default, it is taken from the `"_Transfer"` frame property. Possible values:
-  * `srgb`: `sRGB` transfer function.
-  * `smpte170m`: `SMPTE 170M`, `BT.601`, `BT.709` and `BT.2020` transfer functions.
-  * `adobe`: `Adobe RGB` and `opRGB` transfer functions.
-  * `dcip3`: `DCI-P3` transfer function.
-  * `smpte240m`: `SMPTE 240M` transfer function.
-  * `smpte2084`: `SMPTE 2084` (`HDR PQ`) transfer function.
+  * `vs.TRANSFER_BT709`: `BT.709-6` transfer function.
+  * `vs.TRANSFER_BT470_M`: `BT.470-6 System M` transfer function.
+  * `vs.TRANSFER_BT470_BG`: `BT.470-6 System B, G` transfer function.
+  * `vs.TRANSFER_BT601`: `BT.601-7` and `SMPTE ST 170` transfer function.
+  * `vs.TRANSFER_ST240_M`: `SMPTE ST 240M` transfer function.
+  * `vs.TRANSFER_IEC_61966_2_4`: `xvYCC` transfer function.
+  * `vs.TRANSFER_IEC_61966_2_1`: `sRGB` transfer function.
+  * `vs.TRANSFER_BT2020_10`: `BT.2020` transfer function.
+  * `vs.TRANSFER_BT2020_12`: `BT.2020` transfer function.
+  * `vs.TRANSFER_ST2084`: `SMPTE ST 2084` (`HDR PQ`) transfer function.
 
 ## Resize
-`artyfox.Resize(clip clip, int width, int height[, float src_left=0.0, float src_top=0.0, float src_width=clip.width, float src_height=clip.height, str kernel='bilinear', float b=1/3, float c=1/3, float taps=3.0, str confine='inf', str gamma="_Transfer" frame property])`
+`artyfox.Resize(clip clip, int width, int height[, float src_left=0.0, float src_top=0.0, float src_width=clip.width, float src_height=clip.height, str kernel='bilinear', float b=1/3, float c=1/3, float taps=3.0, str confine='inf', int gamma="_Transfer" frame property])`
 
 Implementation of multiple resize functions using double-precision convolution method in a linear color space. For YUV, a simplified procedure is used, based on the assumption that the chroma is much less sensitive to gamma correction than the luma.
 * `clip`: Source clip to resize. Must be RGB, YUV or GRAY. 8-16-bit integer or 32-bit float sample type.
@@ -102,18 +111,22 @@ Implementation of multiple resize functions using double-precision convolution m
   * `inf`: Pixels outside the frame are replaced with the nearest pixels within the frame, used by default.
   * `mirror`: Pixels outside the frame are considered mirror images of pixels inside the frame.
 * `gamma`: The inverse and forward transfer functions. Correction is performed before and after resizing, in order to produce the resize itself in a linear color space. By default, it is taken from the `"_Transfer"` frame property. Possible values:
-  * `srgb`: `sRGB` inverse and forward transfer functions.
-  * `smpte170m`: `SMPTE 170M`, `BT.601`, `BT.709` and `BT.2020` inverse and forward transfer functions.
-  * `adobe`: `Adobe RGB` and `opRGB` inverse and forward transfer functions.
-  * `dcip3`: `DCI-P3` inverse and forward transfer functions.
-  * `smpte240m`: `SMPTE 240M` inverse and forward transfer functions.
-  * `smpte2084`: `SMPTE 2084` (`HDR PQ`) inverse and forward transfer functions.
-  * `none`: completely disables transfer, resizing occurs directly, in a logarithmic color space.
+  * `vs.TRANSFER_BT709`: `BT.709-6` inverse and forward transfer functions.
+  * `vs.TRANSFER_BT470_M`: `BT.470-6 System M` inverse and forward transfer functions.
+  * `vs.TRANSFER_BT470_BG`: `BT.470-6 System B, G` inverse and forward transfer functions.
+  * `vs.TRANSFER_BT601`: `BT.601-7` and `SMPTE ST 170` inverse and forward transfer functions.
+  * `vs.TRANSFER_ST240_M`: `SMPTE ST 240M` inverse and forward transfer functions.
+  * `vs.TRANSFER_IEC_61966_2_4`: `xvYCC` inverse and forward transfer functions.
+  * `vs.TRANSFER_IEC_61966_2_1`: `sRGB` inverse and forward transfer functions.
+  * `vs.TRANSFER_BT2020_10`: `BT.2020` inverse and forward transfer functions.
+  * `vs.TRANSFER_BT2020_12`: `BT.2020` inverse and forward transfer functions.
+  * `vs.TRANSFER_ST2084`: `SMPTE ST 2084` (`HDR PQ`) inverse and forward transfer functions.
+  * `vs.TRANSFER_LINEAR`: completely disables transfer, resizing occurs directly, in a current color space.
 
 Chroma alignment in YUV with subsampling is performed based on the `"_ChromaLocation"` property. Resize and alignment by fields are not supported.
 
 ## Descale
-`artyfox.Descale(clip clip, int width, int height[, float src_left=0.0, float src_top=0.0, float src_width=width, float src_height=height, str kernel='bilinear', float b=1/3, float c=1/3, float taps=3.0, str confine='inf', float reg=1e-8])`
+`artyfox.Descale(clip clip, int width, int height[, float src_left=0.0, float src_top=0.0, float src_width=width, float src_height=height, str kernel='bilinear', float b=1/3, float c=1/3, float taps=3.0, str confine='inf', float[] reg=1e-8])`
 
 Descaling via Tikhonov regularization and Cholesky decomposition (L @ L.T) using double-precision deconvolution method.
 * `clip`: Source clip to descale. Must be RGB, YUV or GRAY. 32-bit float sample type only.
@@ -151,7 +164,21 @@ Descaling via Tikhonov regularization and Cholesky decomposition (L @ L.T) using
   * `zero`: Pixels outside the frame are considered zero.
   * `inf`: Pixels outside the frame are replaced with the nearest pixels within the frame, used by default.
   * `mirror`: Pixels outside the frame are considered mirror images of pixels inside the frame.
-* `reg`: Regularization parameter. Ensures positive definiteness and stability of the solution to the system of equations. Small values ​​can lead to increased noise, quantization artifacts, and ringing. Excessively large values ​​produce a smooth image, suppressing fine details. Default is `1e-8`. Valid range: 1e-16 <= `reg` < 1.
+* `reg`: Regularization parameters (luma width, luma height, chroma width, chroma height). One parameter is copied to all the others; two are copied to the corresponding chroma axes. Ensures positive definiteness and stability of the solution to the system of equations. Small values ​​can lead to increased noise, quantization artifacts, and ringing. Excessively large values ​​produce a smooth image, suppressing fine details. Default is `1e-8`. Valid range: 2.22e-16 (double epsilon) <= `reg` < 1.
+
+## Convert
+`artyfox.Convert(clip clip, int color_family[, int matrix="_Matrix" frame property])`
+
+Color family conversion. Subsampling and integer sample type are not yet supported. This is a minimal implementation designed specifically for neural networks that only accept RGBS input.
+* `clip`: Source clip. Must be RGB, YUV or GRAY. 32-bit float sample type only.
+* `color_family`: The color family of the target clip. Can be `vs.RGB`, `vs.YUV`, or `vs.GRAY`.
+* `matrix`: The color space matrix of the source clip. By default, it is taken from the `"_Matrix"` frame property. Possible values:
+  * `vs.MATRIX_BT709`: `BT.709-6` inverse and forward encoding functions.
+  * `vs.MATRIX_FCC`: `FCC` inverse and forward encoding functions.
+  * `vs.MATRIX_BT470_BG`: `BT.470-6 System B, G` inverse and forward encoding functions.
+  * `vs.MATRIX_ST170_M`: `SMPTE ST 170` inverse and forward encoding functions.
+  * `vs.MATRIX_ST240_M`: `SMPTE ST 240` inverse and forward encoding functions.
+  * `vs.MATRIX_BT2020_NCL`: `BT.2020 non-constant luminance system` inverse and forward encoding functions.
 
 ## Mean
 `artyfox.Mean(clip clip[, str mode='am', int plane=0, bool norm=True])`
@@ -162,7 +189,7 @@ Calculates the `minimum`, `maximum` and the set mean value for the specified pla
   * `am`: Arithmetic mean (`arithmetic_mean`). Used by default.
   * `gm`: Geometric mean (`geometric_mean`). Vector log is implemented without any checks; if x<=0, it returns incorrect results, so it is necessary to manually limit the input range.
   * `agm`: Arithmetic-geometric mean (`arithmetic_geometric_mean`).
-  * `hm`: Harmonic mean (`harmonic_mean`). Since division by zero is inf, the lower range for integer is limited to `1`, and for float to `1e-16`.
+  * `hm`: Harmonic mean (`harmonic_mean`). Since division by zero is inf, the lower range for integer is limited to `1`, and for float to `1.19e-07` (float epsilon).
   * `chm`: Contraharmonic mean (`contraharmonic_mean`).
   * `rms`: Root mean square (`root_mean_square`).
   * `rmc`: Root mean cube (`root_mean_cube`).

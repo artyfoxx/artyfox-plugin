@@ -1,5 +1,6 @@
 #include <cmath>
 #include <numbers>
+#include <limits>
 #include <variant>
 #include <memory>
 #include <algorithm>
@@ -56,18 +57,12 @@ static inline bool is_same_format(const VSVideoInfo* vi0, const VSVideoInfo* vi1
     return vsh::isSameVideoInfo(vi0, vi1) && vi0->numFrames == vi1->numFrames;
 }
 
-using bitdepth_func = void (*)(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
-    int src_w, int src_h, int src_bits, int dst_bits, bool range, bool chroma
-);
-
 struct BitDepthData {
 private:
     const VSAPI* vsapi;
 public:
     VSNode* node = nullptr;
     VSVideoInfo vi;
-    bitdepth_func bitdepth;
     int range;
     explicit BitDepthData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
     ~BitDepthData() { vsapi->freeNode(node); }
@@ -121,12 +116,10 @@ static inline __m128i simd_bitdepth_ps_epu16(__m256 x, __m256 y, __m256 z, __m25
     return simd_packus_x1_epi32_epu16(_mm256_min_epi32(_mm256_cvtps_epi32(_mm256_fmadd_ps(x, y, z)), i));
 }
 
-static void bitdepth_uint8_to_uint16(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void bitdepth_conversion(
+    const uint8_t* VS_RESTRICT srcp, uint16_t* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, int src_bits, int dst_bits, bool range UNUSED, bool chroma UNUSED
 ) noexcept {
-    const uint8_t* srcp = (const uint8_t*)ptrs;
-    uint16_t* dstp = (uint16_t*)ptrd;
     int count = dst_bits - src_bits;
     
     for (int y = 0; y < src_h; y++) {
@@ -141,13 +134,10 @@ static void bitdepth_uint8_to_uint16(
     _mm_sfence();
 }
 
-static void bitdepth_uint8_to_float(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void bitdepth_conversion(
+    const uint8_t* VS_RESTRICT srcp, float* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, int src_bits UNUSED, int dst_bits UNUSED, bool range, bool chroma
 ) noexcept {
-    const uint8_t* srcp = (const uint8_t*)ptrs;
-    float* dstp = (float*)ptrd;
-    
     __m256 v_low, v_high;
     if (range) {
         v_low = _mm256_set1_ps(chroma ? 128.0F : 0.0F);
@@ -169,12 +159,10 @@ static void bitdepth_uint8_to_float(
     _mm_sfence();
 }
 
-static void bitdepth_uint16_to_uint8(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void bitdepth_conversion(
+    const uint16_t* VS_RESTRICT srcp, uint8_t* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, int src_bits, int dst_bits, bool range UNUSED, bool chroma UNUSED
 ) noexcept {
-    const uint16_t* srcp = (const uint16_t*)ptrs;
-    uint8_t* dstp = (uint8_t*)ptrd;
     int count = src_bits - dst_bits;
     
     __m256i v_half = _mm256_set1_epi16(1 << (count - 1));
@@ -191,56 +179,45 @@ static void bitdepth_uint16_to_uint8(
     _mm_sfence();
 }
 
-static void bitdepth_down_uint16_to_uint16(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void bitdepth_conversion(
+    const uint16_t* VS_RESTRICT srcp, uint16_t* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, int src_bits, int dst_bits, bool range UNUSED, bool chroma UNUSED
 ) noexcept {
-    const uint16_t* srcp = (const uint16_t*)ptrs;
-    uint16_t* dstp = (uint16_t*)ptrd;
-    int count = src_bits - dst_bits;
-    
-    __m256i v_half = _mm256_set1_epi16(1 << (count - 1));
-    __m256i v_max = _mm256_set1_epi16((1 << dst_bits) - 1);
-    
-    for (int y = 0; y < src_h; y++) {
-        for (int x = 0; x < src_w; x += 16) {
-            __m256i pix = _mm256_load_si256((const __m256i*)(srcp + x));
-            __m256i res = simd_bitdepth_down_epu16(pix, v_half, v_max, count);
-            _mm256_stream_si256((__m256i*)(dstp + x), res);
+    if (src_bits > dst_bits) {
+        int count = src_bits - dst_bits;
+        
+        __m256i v_half = _mm256_set1_epi16(1 << (count - 1));
+        __m256i v_max = _mm256_set1_epi16((1 << dst_bits) - 1);
+        
+        for (int y = 0; y < src_h; y++) {
+            for (int x = 0; x < src_w; x += 16) {
+                __m256i pix = _mm256_load_si256((const __m256i*)(srcp + x));
+                __m256i res = simd_bitdepth_down_epu16(pix, v_half, v_max, count);
+                _mm256_stream_si256((__m256i*)(dstp + x), res);
+            }
+            srcp += src_stride;
+            dstp += dst_stride;
         }
-        srcp += src_stride;
-        dstp += dst_stride;
+    } else {
+        int count = dst_bits - src_bits;
+        
+        for (int y = 0; y < src_h; y++) {
+            for (int x = 0; x < src_w; x += 16) {
+                __m256i pix = _mm256_load_si256((const __m256i*)(srcp + x));
+                __m256i res = simd_bitdepth_up_epu16(pix, count);
+                _mm256_stream_si256((__m256i*)(dstp + x), res);
+            }
+            srcp += src_stride;
+            dstp += dst_stride;
+        }
     }
     _mm_sfence();
 }
 
-static void bitdepth_up_uint16_to_uint16(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
-    int src_w, int src_h, int src_bits, int dst_bits, bool range UNUSED, bool chroma UNUSED
-) noexcept {
-    const uint16_t* srcp = (const uint16_t*)ptrs;
-    uint16_t* dstp = (uint16_t*)ptrd;
-    int count = dst_bits - src_bits;
-    
-    for (int y = 0; y < src_h; y++) {
-        for (int x = 0; x < src_w; x += 16) {
-            __m256i pix = _mm256_load_si256((const __m256i*)(srcp + x));
-            __m256i res = simd_bitdepth_up_epu16(pix, count);
-            _mm256_stream_si256((__m256i*)(dstp + x), res);
-        }
-        srcp += src_stride;
-        dstp += dst_stride;
-    }
-    _mm_sfence();
-}
-
-static void bitdepth_uint16_to_float(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void bitdepth_conversion(
+    const uint16_t* VS_RESTRICT srcp, float* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, int src_bits, int dst_bits UNUSED, bool range, bool chroma
 ) noexcept {
-    const uint16_t* srcp = (const uint16_t*)ptrs;
-    float* dstp = (float*)ptrd;
-    
     __m256 v_low, v_high;
     if (range) {
         v_low = _mm256_set1_ps(chroma ? (128 << (src_bits - 8)) : 0);
@@ -262,12 +239,10 @@ static void bitdepth_uint16_to_float(
     _mm_sfence();
 }
 
-static void bitdepth_float_to_uint8(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void bitdepth_conversion(
+    const float* VS_RESTRICT srcp, uint8_t* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, int src_bits UNUSED, int dst_bits UNUSED, bool range, bool chroma
 ) noexcept {
-    const float* srcp = (const float*)ptrs;
-    uint8_t* dstp = (uint8_t*)ptrd;
     int tail = src_w % 8;
     int mod8_w = src_w - tail;
     
@@ -302,12 +277,10 @@ static void bitdepth_float_to_uint8(
     _mm_sfence();
 }
 
-static void bitdepth_float_to_uint16(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void bitdepth_conversion(
+    const float* VS_RESTRICT srcp, uint16_t* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, int src_bits UNUSED, int dst_bits, bool range, bool chroma
 ) noexcept {
-    const float* srcp = (const float*)ptrs;
-    uint16_t* dstp = (uint16_t*)ptrd;
     int tail = src_w % 8;
     int mod8_w = src_w - tail;
     
@@ -343,6 +316,7 @@ static void bitdepth_float_to_uint16(
     _mm_sfence();
 }
 
+template<typename T, typename U>
 static const VSFrame* VS_CC BitDepthGetFrame(
     int n, int activationReason, void* instanceData, void** frameData UNUSED,
     VSFrameContext* frameCtx, VSCore* core, const VSAPI* vsapi
@@ -375,16 +349,16 @@ static const VSFrame* VS_CC BitDepthGetFrame(
         VSFrame* dst = vsapi->newVideoFrame(&d->vi.format, d->vi.width, d->vi.height, src, core);
         
         for (int plane = 0; plane < fi->numPlanes; plane++) {
-            const void* srcp = (const void*)vsapi->getReadPtr(src, plane);
-            ptrdiff_t src_stride = vsapi->getStride(src, plane) / fi->bytesPerSample;
-            void* dstp = (void*)vsapi->getWritePtr(dst, plane);
-            ptrdiff_t dst_stride = vsapi->getStride(dst, plane) / d->vi.format.bytesPerSample;
+            const T* srcp = (const T*)vsapi->getReadPtr(src, plane);
+            ptrdiff_t src_stride = vsapi->getStride(src, plane) / sizeof(T);
+            U* dstp = (U*)vsapi->getWritePtr(dst, plane);
+            ptrdiff_t dst_stride = vsapi->getStride(dst, plane) / sizeof(U);
             
             int src_w = vsapi->getFrameWidth(src, plane);
             int src_h = vsapi->getFrameHeight(src, plane);
             bool chroma = plane && (fi->colorFamily == cfYUV);
             
-            d->bitdepth(srcp, dstp, src_stride, dst_stride, src_w, src_h, fi->bitsPerSample, d->vi.format.bitsPerSample, range, chroma);
+            bitdepth_conversion(srcp, dstp, src_stride, dst_stride, src_w, src_h, fi->bitsPerSample, d->vi.format.bitsPerSample, range, chroma);
         }
         vsapi->freeFrame(src);
         return dst;
@@ -418,26 +392,29 @@ static void VS_CC BitDepthCreate(
     
     int bytes = (bits + 7) / 8;
     
+    VSFilterGetFrame GetFrame;
     if ((d->vi.format.bytesPerSample == 1) && (bytes == 4)) {
-        d->bitdepth = bitdepth_uint8_to_float;
+        GetFrame = BitDepthGetFrame<uint8_t, float>;
     } else if ((d->vi.format.bytesPerSample == 2) && (bytes == 4)) {
-        d->bitdepth = bitdepth_uint16_to_float;
+        GetFrame = BitDepthGetFrame<uint16_t, float>;
     } else if ((d->vi.format.bytesPerSample == 4) && (bytes == 1)) {
-        d->bitdepth = bitdepth_float_to_uint8;
+        GetFrame = BitDepthGetFrame<float, uint8_t>;
     } else if ((d->vi.format.bytesPerSample == 4) && (bytes == 2)) {
-        d->bitdepth = bitdepth_float_to_uint16;
+        GetFrame = BitDepthGetFrame<float, uint16_t>;
     } else if ((d->vi.format.bytesPerSample == 1) && (bytes == 2)) {
-        d->bitdepth = bitdepth_uint8_to_uint16;
+        GetFrame = BitDepthGetFrame<uint8_t, uint16_t>;
     } else if ((d->vi.format.bytesPerSample == 2) && (bytes == 1)) {
-        d->bitdepth = bitdepth_uint16_to_uint8;
-    } else if (d->vi.format.bitsPerSample > bits) {
-        d->bitdepth = bitdepth_down_uint16_to_uint16;
+        GetFrame = BitDepthGetFrame<uint16_t, uint8_t>;
     } else {
-        d->bitdepth = bitdepth_up_uint16_to_uint16;
+        GetFrame = BitDepthGetFrame<uint16_t, uint16_t>;
     }
     
     int err;
-    d->range = !!vsapi->mapGetIntSaturated(in, "range", 0, &err);
+    d->range = vsapi->mapGetIntSaturated(in, "range", 0, &err);
+    if (d->range & -2) {
+        vsapi->mapSetError(out, "BitDepth: \"range\" must be vs.RANGE_LIMITED or vs.RANGE_FULL");
+        return;
+    }
     if (err) {
         d->range = -1;
     }
@@ -447,7 +424,7 @@ static void VS_CC BitDepthCreate(
     d->vi.format.sampleType = (bits == 32) ? stFloat : stInteger;
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "BitDepth", &d->vi, BitDepthGetFrame, FilterFree<BitDepthData>, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "BitDepth", &d->vi, GetFrame, FilterFree<BitDepthData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -533,18 +510,6 @@ static __m256 simd_srgb_to_linear_ps(__m256 pix) noexcept {
     return _mm256_or_ps(_mm256_andnot_ps(v_abs, pix), res);
 }
 
-static __m256 simd_adobergb_to_linear_ps(__m256 pix) noexcept {
-    const __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
-    __m256 res = simd_pow_ps_pd(_mm256_and_ps(pix, v_abs), _mm256_set1_pd(2.19921875));
-    return _mm256_or_ps(_mm256_andnot_ps(v_abs, pix), res);
-}
-
-static __m256 simd_dcip3_to_linear_ps(__m256 pix) noexcept {
-    const __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
-    __m256 res = simd_pow_ps_pd(_mm256_and_ps(pix, v_abs), _mm256_set1_pd(2.6));
-    return _mm256_or_ps(_mm256_andnot_ps(v_abs, pix), res);
-}
-
 static __m256 simd_smpte240m_to_linear_ps(__m256 pix) noexcept {
     const __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 pix_abs = _mm256_and_ps(pix, v_abs);
@@ -608,21 +573,32 @@ static const VSFrame* VS_CC LinearizeGetFrame(
         if (!transfer) {
             const VSMap* props = vsapi->getFramePropertiesRO(src);
             int err;
-            int trn = vsapi->mapGetIntSaturated(props, "_Transfer", 0, &err);
+            int gamma = vsapi->mapGetIntSaturated(props, "_Transfer", 0, &err);
             if (err) {
                 vsapi->setFilterError("Linearize: the \"_Transfer\" frame property is missing, set \"gamma\" explicitly", frameCtx);
                 vsapi->freeFrame(src);
                 return nullptr;
             }
-            if (trn == VSC_TRANSFER_BT709 || trn == VSC_TRANSFER_BT601 || trn == VSC_TRANSFER_BT2020_10 || trn == VSC_TRANSFER_BT2020_12) {
+            switch (gamma) {
+            case VSC_TRANSFER_BT709:
+            case VSC_TRANSFER_BT470_M:
+            case VSC_TRANSFER_BT470_BG:
+            case VSC_TRANSFER_BT601:
+            case VSC_TRANSFER_IEC_61966_2_4:
+            case VSC_TRANSFER_BT2020_10:
+            case VSC_TRANSFER_BT2020_12:
                 transfer = simd_smpte170m_to_linear_ps;
-            } else if (trn == VSC_TRANSFER_ST240_M) {
+                break;   
+            case VSC_TRANSFER_ST240_M:
                 transfer = simd_smpte240m_to_linear_ps;
-            } else if (trn == VSC_TRANSFER_IEC_61966_2_1) {
+                break;
+            case VSC_TRANSFER_IEC_61966_2_1:
                 transfer = simd_srgb_to_linear_ps;
-            } else if (trn == VSC_TRANSFER_ST2084) {
+                break;
+            case VSC_TRANSFER_ST2084:
                 transfer = simd_smpte2084_to_linear_ps;
-            } else {
+                break;
+            default:
                 vsapi->setFilterError("Linearize: the \"_Transfer\" frame property has an unsupported value, set \"gamma\" explicitly", frameCtx);
                 vsapi->freeFrame(src);
                 return nullptr;
@@ -668,24 +644,33 @@ static void VS_CC LinearizeCreate(
     
     int err;
     
-    std::string_view gamma = vsapi->mapGetData(in, "gamma", 0, &err);
+    int gamma = vsapi->mapGetIntSaturated(in, "gamma", 0, &err);
     if (err) {
         d->transfer = nullptr;
-    } else if (gamma == "srgb") {
-        d->transfer = simd_srgb_to_linear_ps;
-    } else if (gamma == "smpte170m") {
-        d->transfer = simd_smpte170m_to_linear_ps;
-    } else if (gamma == "adobe") {
-        d->transfer = simd_adobergb_to_linear_ps;
-    } else if (gamma == "dcip3") {
-        d->transfer = simd_dcip3_to_linear_ps;
-    } else if (gamma == "smpte240m") {
-        d->transfer = simd_smpte240m_to_linear_ps;
-    } else if (gamma == "smpte2084") {
-        d->transfer = simd_smpte2084_to_linear_ps;
     } else {
-        vsapi->mapSetError(out, "Linearize: invalid gamma specified");
-        return;
+        switch (gamma) {
+        case VSC_TRANSFER_BT709:
+        case VSC_TRANSFER_BT470_M:
+        case VSC_TRANSFER_BT470_BG:
+        case VSC_TRANSFER_BT601:
+        case VSC_TRANSFER_IEC_61966_2_4:
+        case VSC_TRANSFER_BT2020_10:
+        case VSC_TRANSFER_BT2020_12:
+            d->transfer = simd_smpte170m_to_linear_ps;
+            break;   
+        case VSC_TRANSFER_ST240_M:
+            d->transfer = simd_smpte240m_to_linear_ps;
+            break;
+        case VSC_TRANSFER_IEC_61966_2_1:
+            d->transfer = simd_srgb_to_linear_ps;
+            break;
+        case VSC_TRANSFER_ST2084:
+            d->transfer = simd_smpte2084_to_linear_ps;
+            break;
+        default:
+            vsapi->mapSetError(out, "Linearize: invalid gamma specified");
+            return;
+        }
     }
     
     if (d->vi->format.colorFamily == cfYUV) {
@@ -717,18 +702,6 @@ static __m256 simd_linear_to_srgb_ps(__m256 pix) noexcept {
     __m256 branch1 = simd_pow_ps_pd(pix_abs, _mm256_set1_pd(1.0 / 2.4));
     branch1 = _mm256_fmsub_ps(branch1, _mm256_set1_ps(1.055F), _mm256_set1_ps(0.055F));
     __m256 res = _mm256_blendv_ps(branch0, branch1, _mm256_cmp_ps(pix_abs, _mm256_set1_ps(0.0031308F), _CMP_GT_OQ));
-    return _mm256_or_ps(_mm256_andnot_ps(v_abs, pix), res);
-}
-
-static __m256 simd_linear_to_adobergb_ps(__m256 pix) noexcept {
-    const __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
-    __m256 res = simd_pow_ps_pd(_mm256_and_ps(pix, v_abs), _mm256_set1_pd(1.0 / 2.19921875));
-    return _mm256_or_ps(_mm256_andnot_ps(v_abs, pix), res);
-}
-
-static __m256 simd_linear_to_dcip3_ps(__m256 pix) noexcept {
-    const __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
-    __m256 res = simd_pow_ps_pd(_mm256_and_ps(pix, v_abs), _mm256_set1_pd(1.0 / 2.6));
     return _mm256_or_ps(_mm256_andnot_ps(v_abs, pix), res);
 }
 
@@ -767,21 +740,32 @@ static const VSFrame* VS_CC TransferGetFrame(
         if (!transfer) {
             const VSMap* props = vsapi->getFramePropertiesRO(src);
             int err;
-            int trn = vsapi->mapGetIntSaturated(props, "_Transfer", 0, &err);
+            int gamma = vsapi->mapGetIntSaturated(props, "_Transfer", 0, &err);
             if (err) {
                 vsapi->setFilterError("Transfer: the \"_Transfer\" frame property is missing, set \"gamma\" explicitly", frameCtx);
                 vsapi->freeFrame(src);
                 return nullptr;
             }
-            if (trn == VSC_TRANSFER_BT709 || trn == VSC_TRANSFER_BT601 || trn == VSC_TRANSFER_BT2020_10 || trn == VSC_TRANSFER_BT2020_12) {
+            switch (gamma) {
+            case VSC_TRANSFER_BT709:
+            case VSC_TRANSFER_BT470_M:
+            case VSC_TRANSFER_BT470_BG:
+            case VSC_TRANSFER_BT601:
+            case VSC_TRANSFER_IEC_61966_2_4:
+            case VSC_TRANSFER_BT2020_10:
+            case VSC_TRANSFER_BT2020_12:
                 transfer = simd_linear_to_smpte170m_ps;
-            } else if (trn == VSC_TRANSFER_ST240_M) {
+                break;   
+            case VSC_TRANSFER_ST240_M:
                 transfer = simd_linear_to_smpte240m_ps;
-            } else if (trn == VSC_TRANSFER_IEC_61966_2_1) {
+                break;
+            case VSC_TRANSFER_IEC_61966_2_1:
                 transfer = simd_linear_to_srgb_ps;
-            } else if (trn == VSC_TRANSFER_ST2084) {
+                break;
+            case VSC_TRANSFER_ST2084:
                 transfer = simd_linear_to_smpte2084_ps;
-            } else {
+                break;
+            default:
                 vsapi->setFilterError("Transfer: the \"_Transfer\" frame property has an unsupported value, set \"gamma\" explicitly", frameCtx);
                 vsapi->freeFrame(src);
                 return nullptr;
@@ -827,24 +811,33 @@ static void VS_CC TransferCreate(
     
     int err;
     
-    std::string_view gamma = vsapi->mapGetData(in, "gamma", 0, &err);
+    int gamma = vsapi->mapGetIntSaturated(in, "gamma", 0, &err);
     if (err) {
         d->transfer = nullptr;
-    } else if (gamma == "srgb") {
-        d->transfer = simd_linear_to_srgb_ps;
-    } else if (gamma == "smpte170m") {
-        d->transfer = simd_linear_to_smpte170m_ps;
-    } else if (gamma == "adobe") {
-        d->transfer = simd_linear_to_adobergb_ps;
-    } else if (gamma == "dcip3") {
-        d->transfer = simd_linear_to_dcip3_ps;
-    } else if (gamma == "smpte240m") {
-        d->transfer = simd_linear_to_smpte240m_ps;
-    } else if (gamma == "smpte2084") {
-        d->transfer = simd_linear_to_smpte2084_ps;
     } else {
-        vsapi->mapSetError(out, "Transfer: invalid gamma specified");
-        return;
+        switch (gamma) {
+        case VSC_TRANSFER_BT709:
+        case VSC_TRANSFER_BT470_M:
+        case VSC_TRANSFER_BT470_BG:
+        case VSC_TRANSFER_BT601:
+        case VSC_TRANSFER_IEC_61966_2_4:
+        case VSC_TRANSFER_BT2020_10:
+        case VSC_TRANSFER_BT2020_12:
+            d->transfer = simd_linear_to_smpte170m_ps;
+            break;   
+        case VSC_TRANSFER_ST240_M:
+            d->transfer = simd_linear_to_smpte240m_ps;
+            break;
+        case VSC_TRANSFER_IEC_61966_2_1:
+            d->transfer = simd_linear_to_srgb_ps;
+            break;
+        case VSC_TRANSFER_ST2084:
+            d->transfer = simd_linear_to_smpte2084_ps;
+            break;
+        default:
+            vsapi->mapSetError(out, "Transfer: invalid gamma specified");
+            return;
+        }
     }
     
     if (d->vi->format.colorFamily == cfYUV) {
@@ -1353,13 +1346,10 @@ private:
 public:
     VSNode* node = nullptr;
     VSVideoInfo vi;
-    int dst_width, dst_height;
-    double start_w, start_h, real_w, real_h;
-    kernel_t kernel_w, kernel_h;
+    int dst_width, dst_height, chromaloc = -1;
     transfer_func transfer_lo, transfer_hi;
-    csr_weights_func csr_weights;
-    csr_t luma_w, luma_h;
-    resize_func resize_width, resize_height;
+    bool process_w, process_h;
+    csr_t luma_w, luma_h, chroma_w, chroma_h;
     explicit ResizeData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
     ~ResizeData() { vsapi->freeNode(node); }
 };
@@ -2039,13 +2029,11 @@ static void resize_dot_product_x4_ps(
     }
 }
 
-static void resize_width_half_8(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void resize_width_half(
+    const uint8_t* VS_RESTRICT srcp, float* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, int dst_w, const csr_t& weights, int bits UNUSED, bool range, bool chroma,
     transfer_func transfer_lo, transfer_func transfer_hi UNUSED
 ) {
-    const uint8_t* srcp = (const uint8_t*)ptrs;
-    float* dstp = (float*)ptrd;
     float* VS_RESTRICT src_buf = (float*)_mm_malloc(sizeof(float) * src_stride * 4, 64);
     float* VS_RESTRICT dst_buf = (float*)_mm_malloc(sizeof(float) * dst_stride * 4, 64);
     if (!src_buf || !dst_buf) {
@@ -2085,13 +2073,11 @@ static void resize_width_half_8(
     _mm_free(src_buf);
 }
 
-static void resize_width_half_16(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void resize_width_half(
+    const uint16_t* VS_RESTRICT srcp, float* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, int dst_w, const csr_t& weights, int bits, bool range, bool chroma,
     transfer_func transfer_lo, transfer_func transfer_hi UNUSED
 ) {
-    const uint16_t* srcp = (const uint16_t*)ptrs;
-    float* dstp = (float*)ptrd;
     float* VS_RESTRICT src_buf = (float*)_mm_malloc(sizeof(float) * src_stride * 4, 64);
     float* VS_RESTRICT dst_buf = (float*)_mm_malloc(sizeof(float) * dst_stride * 4, 64);
     if (!src_buf || !dst_buf) {
@@ -2131,13 +2117,11 @@ static void resize_width_half_16(
     _mm_free(src_buf);
 }
 
-static void resize_width_half_32(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void resize_width_half(
+    const float* VS_RESTRICT srcp, float* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, int dst_w, const csr_t& weights, int bits UNUSED, bool range UNUSED, bool chroma,
     transfer_func transfer_lo, transfer_func transfer_hi UNUSED
 ) {
-    const float* srcp = (const float*)ptrs;
-    float* dstp = (float*)ptrd;
     float* VS_RESTRICT src_buf = (float*)_mm_malloc(sizeof(float) * src_stride * 4, 64);
     float* VS_RESTRICT dst_buf = (float*)_mm_malloc(sizeof(float) * dst_stride * 4, 64);
     if (!src_buf || !dst_buf) {
@@ -2168,13 +2152,11 @@ static void resize_width_half_32(
     _mm_free(src_buf);
 }
 
-static void resize_width_single_8(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void resize_width_single(
+    const uint8_t* VS_RESTRICT srcp, uint8_t* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, int dst_w, const csr_t& weights, int bits UNUSED, bool range, bool chroma,
     transfer_func transfer_lo, transfer_func transfer_hi
 ) {
-    const uint8_t* srcp = (const uint8_t*)ptrs;
-    uint8_t* dstp = (uint8_t*)ptrd;
     float* VS_RESTRICT src_buf = (float*)_mm_malloc(sizeof(float) * src_stride * 4, 64);
     float* VS_RESTRICT dst_buf = (float*)_mm_malloc(sizeof(float) * dst_stride * 4, 64);
     if (!src_buf || !dst_buf) {
@@ -2217,13 +2199,11 @@ static void resize_width_single_8(
     _mm_free(src_buf);
 }
 
-static void resize_width_single_16(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void resize_width_single(
+    const uint16_t* VS_RESTRICT srcp, uint16_t* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, int dst_w, const csr_t& weights, int bits, bool range, bool chroma,
     transfer_func transfer_lo, transfer_func transfer_hi
 ) {
-    const uint16_t* srcp = (const uint16_t*)ptrs;
-    uint16_t* dstp = (uint16_t*)ptrd;
     float* VS_RESTRICT src_buf = (float*)_mm_malloc(sizeof(float) * src_stride * 4, 64);
     float* VS_RESTRICT dst_buf = (float*)_mm_malloc(sizeof(float) * dst_stride * 4, 64);
     if (!src_buf || !dst_buf) {
@@ -2267,13 +2247,11 @@ static void resize_width_single_16(
     _mm_free(src_buf);
 }
 
-static void resize_width_single_32(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void resize_width_single(
+    const float* VS_RESTRICT srcp, float* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, int dst_w, const csr_t& weights, int bits UNUSED, bool range UNUSED, bool chroma,
     transfer_func transfer_lo, transfer_func transfer_hi
 ) {
-    const float* srcp = (const float*)ptrs;
-    float* dstp = (float*)ptrd;
     float* VS_RESTRICT src_buf = (float*)_mm_malloc(sizeof(float) * src_stride * 4, 64);
     float* VS_RESTRICT dst_buf = (float*)_mm_malloc(sizeof(float) * dst_stride * 4, 64);
     if (!src_buf || !dst_buf) {
@@ -2307,13 +2285,11 @@ static void resize_width_single_32(
     _mm_free(src_buf);
 }
 
-static void resize_height_half_8(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void resize_height_half(
+    const float* VS_RESTRICT srcp, uint8_t* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h UNUSED, int dst_h, const csr_t& weights, int bits UNUSED, bool range, bool chroma,
     transfer_func transfer_lo UNUSED, transfer_func transfer_hi
 ) noexcept {
-    const float* srcp = (const float*)ptrs;
-    uint8_t* dstp = (uint8_t*)ptrd;
     int tail = src_w % 8;
     int mod8_w = src_w - tail;
     
@@ -2365,13 +2341,11 @@ static void resize_height_half_8(
     _mm_sfence();
 }
 
-static void resize_height_half_16(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void resize_height_half(
+    const float* VS_RESTRICT srcp, uint16_t* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h UNUSED, int dst_h, const csr_t& weights, int bits, bool range, bool chroma,
     transfer_func transfer_lo UNUSED, transfer_func transfer_hi
 ) noexcept {
-    const float* srcp = (const float*)ptrs;
-    uint16_t* dstp = (uint16_t*)ptrd;
     int tail = src_w % 8;
     int mod8_w = src_w - tail;
     
@@ -2424,13 +2398,11 @@ static void resize_height_half_16(
     _mm_sfence();
 }
 
-static void resize_height_half_32(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void resize_height_half(
+    const float* VS_RESTRICT srcp, float* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h UNUSED, int dst_h, const csr_t& weights, int bits UNUSED, bool range UNUSED, bool chroma,
     transfer_func transfer_lo UNUSED, transfer_func transfer_hi
 ) noexcept {
-    const float* srcp = (const float*)ptrs;
-    float* dstp = (float*)ptrd;
     int tail = src_w % 8;
     int mod8_w = src_w - tail;
     
@@ -2473,12 +2445,10 @@ static void resize_height_half_32(
     _mm_sfence();
 }
 
-static void resize_height_single_pre_8(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void resize_height_single_pre(
+    const uint8_t* VS_RESTRICT srcp, float* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, bool range, bool chroma, transfer_func transfer_lo
 ) noexcept {
-    const uint8_t* srcp = (const uint8_t*)ptrs;
-    float* dstp = (float*)ptrd;
     
     if (chroma) transfer_lo = nullptr;
     
@@ -2504,13 +2474,10 @@ static void resize_height_single_pre_8(
     _mm_sfence();
 }
 
-static void resize_height_single_pre_16(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void resize_height_single_pre(
+    const uint16_t* VS_RESTRICT srcp, float* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, int bits, bool range, bool chroma, transfer_func transfer_lo
 ) noexcept {
-    const uint16_t* srcp = (const uint16_t*)ptrs;
-    float* dstp = (float*)ptrd;
-    
     if (chroma) transfer_lo = nullptr;
     
     __m256 v_low, v_high;
@@ -2535,12 +2502,10 @@ static void resize_height_single_pre_16(
     _mm_sfence();
 }
 
-static void resize_height_single_pre_32(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t stride,
+static void resize_height_single_pre(
+    const float* VS_RESTRICT srcp, float* VS_RESTRICT dstp, ptrdiff_t stride,
     int src_w, int src_h, transfer_func transfer_lo
 ) noexcept {
-    const float* srcp = (const float*)ptrs;
-    float* dstp = (float*)ptrd;
     int tail = src_w % 8;
     int mod8_w = src_w - tail;
     
@@ -2566,52 +2531,53 @@ static void resize_height_single_pre_32(
     _mm_sfence();
 }
 
-static void resize_height_single_8(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void resize_height_single(
+    const uint8_t* VS_RESTRICT srcp, uint8_t* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, int dst_h, const csr_t& weights, int bits, bool range, bool chroma,
     transfer_func transfer_lo, transfer_func transfer_hi
 ) {
     ptrdiff_t buf_stride = (src_w + 7) & 0xFFFFFFF8;
-    void* VS_RESTRICT bufp = _mm_malloc(sizeof(float) * buf_stride * src_h, 64);
+    float* VS_RESTRICT bufp = (float*)_mm_malloc(sizeof(float) * buf_stride * src_h, 64);
     if (!bufp) throw std::bad_alloc();
     
-    resize_height_single_pre_8(ptrs, bufp, src_stride, buf_stride, src_w, src_h, range, chroma, transfer_lo);
-    resize_height_half_8(bufp, ptrd, buf_stride, dst_stride, src_w, src_h, dst_h, weights, bits, range, chroma, transfer_lo, transfer_hi);
+    resize_height_single_pre(srcp, bufp, src_stride, buf_stride, src_w, src_h, range, chroma, transfer_lo);
+    resize_height_half(bufp, dstp, buf_stride, dst_stride, src_w, src_h, dst_h, weights, bits, range, chroma, transfer_lo, transfer_hi);
     _mm_free(bufp);
 }
 
-static void resize_height_single_16(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void resize_height_single(
+    const uint16_t* VS_RESTRICT srcp, uint16_t* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, int dst_h, const csr_t& weights, int bits, bool range, bool chroma,
     transfer_func transfer_lo, transfer_func transfer_hi
 ) {
     ptrdiff_t buf_stride = (src_w + 7) & 0xFFFFFFF8;
-    void* VS_RESTRICT bufp = _mm_malloc(sizeof(float) * buf_stride * src_h, 64);
+    float* VS_RESTRICT bufp = (float*)_mm_malloc(sizeof(float) * buf_stride * src_h, 64);
     if (!bufp) throw std::bad_alloc();
     
-    resize_height_single_pre_16(ptrs, bufp, src_stride, buf_stride, src_w, src_h, bits, range, chroma, transfer_lo);
-    resize_height_half_16(bufp, ptrd, buf_stride, dst_stride, src_w, src_h, dst_h, weights, bits, range, chroma, transfer_lo, transfer_hi);
+    resize_height_single_pre(srcp, bufp, src_stride, buf_stride, src_w, src_h, bits, range, chroma, transfer_lo);
+    resize_height_half(bufp, dstp, buf_stride, dst_stride, src_w, src_h, dst_h, weights, bits, range, chroma, transfer_lo, transfer_hi);
     _mm_free(bufp);
 }
 
-static void resize_height_single_32(
-    const void* VS_RESTRICT ptrs, void* VS_RESTRICT ptrd, ptrdiff_t src_stride, ptrdiff_t dst_stride,
+static void resize_height_single(
+    const float* VS_RESTRICT srcp, float* VS_RESTRICT dstp, ptrdiff_t src_stride, ptrdiff_t dst_stride,
     int src_w, int src_h, int dst_h, const csr_t& weights, int bits, bool range, bool chroma,
     transfer_func transfer_lo, transfer_func transfer_hi
 ) {
-    void* VS_RESTRICT bufp = nullptr;
+    float* VS_RESTRICT bufp = nullptr;
     
     if (transfer_lo && !chroma) {
-        bufp = _mm_malloc(sizeof(float) * src_stride * src_h, 64);
+        bufp = (float*)_mm_malloc(sizeof(float) * src_stride * src_h, 64);
         if (!bufp) throw std::bad_alloc();
-        resize_height_single_pre_32(ptrs, bufp, src_stride, src_w, src_h, transfer_lo);
-        ptrs = bufp;
+        resize_height_single_pre(srcp, bufp, src_stride, src_w, src_h, transfer_lo);
+        srcp = bufp;
     }
     
-    resize_height_half_32(ptrs, ptrd, src_stride, dst_stride, src_w, src_h, dst_h, weights, bits, range, chroma, transfer_lo, transfer_hi);
+    resize_height_half(srcp, dstp, src_stride, dst_stride, src_w, src_h, dst_h, weights, bits, range, chroma, transfer_lo, transfer_hi);
     _mm_free(bufp);
 }
 
+template <typename T>
 static const VSFrame* VS_CC ResizeGetFrame(
     int n, int activationReason, void* instanceData, void** frameData UNUSED,
     VSFrameContext* frameCtx, VSCore* core, const VSAPI* vsapi
@@ -2631,12 +2597,14 @@ static const VSFrame* VS_CC ResizeGetFrame(
         
         try {
             int err;
-            int chromaloc = vsapi->mapGetIntSaturated(props, "_ChromaLocation", 0, &err);
-            if (err && (fi->subSamplingW || fi->subSamplingH)) {
-                throw std::runtime_error("the \"_ChromaLocation\" frame property is missing");
-            }
-            if (chromaloc < VSC_CHROMA_LEFT || chromaloc > VSC_CHROMA_BOTTOM) {
-                throw std::runtime_error("the \"_ChromaLocation\" frame property has an unsupported value");
+            if (d->chromaloc != -1) {
+                int chromaloc = vsapi->mapGetIntSaturated(props, "_ChromaLocation", 0, &err);
+                if (err) {
+                    throw std::runtime_error("the \"_ChromaLocation\" frame property is missing");
+                }
+                if (chromaloc != d->chromaloc) {
+                    throw std::runtime_error("the \"_ChromaLocation\" frame property unexpectedly changed its value");
+                }
             }
             
             int range = vsapi->mapGetIntSaturated(props, "_Range", 0, &err);
@@ -2651,68 +2619,54 @@ static const VSFrame* VS_CC ResizeGetFrame(
             }
             
             if (transfer_lo && !transfer_hi) {
-                int trn = vsapi->mapGetIntSaturated(props, "_Transfer", 0, &err);
+                int gamma = vsapi->mapGetIntSaturated(props, "_Transfer", 0, &err);
                 if (err) {
                     throw std::runtime_error("the \"_Transfer\" frame property is missing, set \"gamma\" explicitly");
                 }
-                if (trn == VSC_TRANSFER_BT709 || trn == VSC_TRANSFER_BT601 || trn == VSC_TRANSFER_BT2020_10 || trn == VSC_TRANSFER_BT2020_12) {
+                switch (gamma) {
+                case VSC_TRANSFER_BT709:
+                case VSC_TRANSFER_BT470_M:
+                case VSC_TRANSFER_BT470_BG:
+                case VSC_TRANSFER_BT601:
+                case VSC_TRANSFER_IEC_61966_2_4:
+                case VSC_TRANSFER_BT2020_10:
+                case VSC_TRANSFER_BT2020_12:
                     transfer_lo = simd_smpte170m_to_linear_ps;
                     transfer_hi = simd_linear_to_smpte170m_ps;
-                } else if (trn == VSC_TRANSFER_ST240_M) {
+                    break;
+                case VSC_TRANSFER_ST240_M:
                     transfer_lo = simd_smpte240m_to_linear_ps;
                     transfer_hi = simd_linear_to_smpte240m_ps;
-                } else if (trn == VSC_TRANSFER_IEC_61966_2_1) {
+                    break;
+                case VSC_TRANSFER_IEC_61966_2_1:
                     transfer_lo = simd_srgb_to_linear_ps;
                     transfer_hi = simd_linear_to_srgb_ps;
-                } else if (trn == VSC_TRANSFER_ST2084) {
+                    break;
+                case VSC_TRANSFER_ST2084:
                     transfer_lo = simd_smpte2084_to_linear_ps;
                     transfer_hi = simd_linear_to_smpte2084_ps;
-                } else {
+                    break;
+                case VSC_TRANSFER_LINEAR:
+                    transfer_lo = nullptr;
+                    transfer_hi = nullptr;
+                    break; 
+                default:
                     throw std::runtime_error("the \"_Transfer\" frame property has an unsupported value, set \"gamma\" explicitly");
                 }
             }
             
-            csr_t chroma_w{}, chroma_h{};
-            
-            if (d->resize_width && fi->subSamplingW) {
-                int chroma_src_w = d->vi.width >> fi->subSamplingW;
-                int chroma_dst_w = d->dst_width >> fi->subSamplingW;
-                double start_w = d->start_w / (1 << fi->subSamplingW);
-                double real_w = d->real_w / (1 << fi->subSamplingW);
-                if (chromaloc == VSC_CHROMA_LEFT || chromaloc == VSC_CHROMA_TOP_LEFT || chromaloc == VSC_CHROMA_BOTTOM_LEFT) {
-                    double offset = ((1 << fi->subSamplingW) - 1) / 2.0;
-                    start_w += offset / (1 << fi->subSamplingW) - offset * real_w / d->dst_width;
-                }
-                chroma_w = d->csr_weights(d->kernel_w, chroma_src_w, chroma_dst_w, start_w, real_w);
-            }
-            
-            if (d->resize_height && fi->subSamplingH) {
-                int chroma_src_h = d->vi.height >> fi->subSamplingH;
-                int chroma_dst_h = d->dst_height >> fi->subSamplingH;
-                double start_h = d->start_h / (1 << fi->subSamplingH);
-                double real_h = d->real_h / (1 << fi->subSamplingH);
-                if (chromaloc == VSC_CHROMA_TOP_LEFT || chromaloc == VSC_CHROMA_TOP) {
-                    double offset = ((1 << fi->subSamplingH) - 1) / 2.0;
-                    start_h += offset / (1 << fi->subSamplingH) - offset * real_h / d->dst_height;
-                } else if (chromaloc == VSC_CHROMA_BOTTOM_LEFT || chromaloc == VSC_CHROMA_BOTTOM) {
-                    double offset = ((1 << fi->subSamplingH) - 1) / 2.0;
-                    start_h -= offset / (1 << fi->subSamplingH) - offset * real_h / d->dst_height;
-                }
-                chroma_h = d->csr_weights(d->kernel_h, chroma_src_h, chroma_dst_h, start_h, real_h);
-            }
-            
-            if (d->resize_width && d->resize_height) {
+            if (d->process_w && d->process_h) {
                 tmp = vsapi->newVideoFrame(&d->vi.format, d->dst_width, d->vi.height, nullptr, core);
             }
             
             dst = vsapi->newVideoFrame(fi, d->dst_width, d->dst_height, src, core);
             
             for (int plane = 0; plane < fi->numPlanes; plane++) {
-                const void* srcp = (const void*)vsapi->getReadPtr(src, plane);
-                ptrdiff_t src_stride = vsapi->getStride(src, plane) / fi->bytesPerSample;
+                const T* srcp = (const T*)vsapi->getReadPtr(src, plane);
+                ptrdiff_t src_stride = vsapi->getStride(src, plane) / sizeof(T);
                 
-                void* dstp = (void*)vsapi->getWritePtr(dst, plane);
-                ptrdiff_t dst_stride = vsapi->getStride(dst, plane) / fi->bytesPerSample;
+                T* dstp = (T*)vsapi->getWritePtr(dst, plane);
+                ptrdiff_t dst_stride = vsapi->getStride(dst, plane) / sizeof(T);
                 
                 int src_w = vsapi->getFrameWidth(src, plane);
                 int src_h = vsapi->getFrameHeight(src, plane);
@@ -2722,25 +2676,25 @@ static const VSFrame* VS_CC ResizeGetFrame(
                 bool sub_w = plane && fi->subSamplingW;
                 bool sub_h = plane && fi->subSamplingH;
                 
-                if (d->resize_width && d->resize_height) {
-                    void* tmpp = (void*)vsapi->getWritePtr(tmp, plane);
+                if (d->process_w && d->process_h) {
+                    float* tmpp = (float*)vsapi->getWritePtr(tmp, plane);
                     ptrdiff_t tmp_stride = vsapi->getStride(tmp, plane) / sizeof(float);
-                    d->resize_width(
-                        srcp, tmpp, src_stride, tmp_stride, src_w, src_h, dst_w, sub_w ? chroma_w : d->luma_w,
+                    resize_width_half(
+                        srcp, tmpp, src_stride, tmp_stride, src_w, src_h, dst_w, sub_w ? d->chroma_w : d->luma_w,
                         fi->bitsPerSample, range, chroma, transfer_lo, transfer_hi
                     );
-                    d->resize_height(
-                        tmpp, dstp, tmp_stride, dst_stride, dst_w, src_h, dst_h, sub_h ? chroma_h : d->luma_h,
+                    resize_height_half(
+                        tmpp, dstp, tmp_stride, dst_stride, dst_w, src_h, dst_h, sub_h ? d->chroma_h : d->luma_h,
                         fi->bitsPerSample, range, chroma, transfer_lo, transfer_hi
                     );
-                } else if (d->resize_width) {
-                    d->resize_width(
-                        srcp, dstp, src_stride, dst_stride, src_w, src_h, dst_w, sub_w ? chroma_w : d->luma_w,
+                } else if (d->process_w) {
+                    resize_width_single(
+                        srcp, dstp, src_stride, dst_stride, src_w, src_h, dst_w, sub_w ? d->chroma_w : d->luma_w,
                         fi->bitsPerSample, range, chroma, transfer_lo, transfer_hi
                     );
                 } else {
-                    d->resize_height(
-                        srcp, dstp, src_stride, dst_stride, dst_w, src_h, dst_h, sub_h ? chroma_h : d->luma_h,
+                    resize_height_single(
+                        srcp, dstp, src_stride, dst_stride, dst_w, src_h, dst_h, sub_h ? d->chroma_h : d->luma_h,
                         fi->bitsPerSample, range, chroma, transfer_lo, transfer_hi
                     );
                 }
@@ -2792,104 +2746,114 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
         
         int err;
         
-        d->start_w = vsapi->mapGetFloat(in, "src_left", 0, &err);
+        double start_w = vsapi->mapGetFloat(in, "src_left", 0, &err);
         if (err) {
-            d->start_w = 0.0;
+            start_w = 0.0;
         }
         
-        if (d->start_w <= -d->vi.width || d->start_w >= d->vi.width) {
+        if (start_w <= -d->vi.width || start_w >= d->vi.width) {
             throw std::runtime_error("\"src_left\" must be between \"-clip.width\" and \"clip.width\"");
         }
         
-        d->start_h = vsapi->mapGetFloat(in, "src_top", 0, &err);
+        double start_h = vsapi->mapGetFloat(in, "src_top", 0, &err);
         if (err) {
-            d->start_h = 0.0;
+            start_h = 0.0;
         }
         
-        if (d->start_h <= -d->vi.height || d->start_h >= d->vi.height) {
+        if (start_h <= -d->vi.height || start_h >= d->vi.height) {
             throw std::runtime_error("\"src_top\" must be between \"-clip.height\" and \"clip.height\"");
         }
         
-        d->real_w = vsapi->mapGetFloat(in, "src_width", 0, &err);
+        double real_w = vsapi->mapGetFloat(in, "src_width", 0, &err);
         if (err) {
-            d->real_w = (double)d->vi.width;
+            real_w = (double)d->vi.width;
         }
         
-        if (d->real_w <= d->start_w - d->vi.width || d->real_w >= d->vi.width * 2) {
+        if (real_w <= start_w - d->vi.width || real_w >= d->vi.width * 2) {
             throw std::runtime_error("\"src_width\" must be between \"src_left - clip.width\" and \"clip.width * 2\"");
         }
         
-        if (d->real_w <= 0.0) {
-            d->real_w += d->vi.width - d->start_w;
+        if (real_w <= 0.0) {
+            real_w += d->vi.width - start_w;
         }
         
-        d->real_h = vsapi->mapGetFloat(in, "src_height", 0, &err);
+        double real_h = vsapi->mapGetFloat(in, "src_height", 0, &err);
         if (err) {
-            d->real_h = (double)d->vi.height;
+            real_h = (double)d->vi.height;
         }
         
-        if (d->real_h <= d->start_h - d->vi.height || d->real_h >= d->vi.height * 2) {
+        if (real_h <= start_h - d->vi.height || real_h >= d->vi.height * 2) {
             throw std::runtime_error("\"src_height\" must be between \"src_top - clip.height\" and \"clip.height * 2\"");
         }
         
-        if (d->real_h <= 0.0) {
-            d->real_h += d->vi.height - d->start_h;
+        if (real_h <= 0.0) {
+            real_h += d->vi.height - start_h;
         }
         
-        std::string_view gamma = vsapi->mapGetData(in, "gamma", 0, &err);
+        int gamma = vsapi->mapGetIntSaturated(in, "gamma", 0, &err);
         if (err) {
             d->transfer_lo = simd_srgb_to_linear_ps;
             d->transfer_hi = nullptr;
-        } else if (gamma == "srgb") {
-            d->transfer_lo = simd_srgb_to_linear_ps;
-            d->transfer_hi = simd_linear_to_srgb_ps;
-        } else if (gamma == "smpte170m") {
-            d->transfer_lo = simd_smpte170m_to_linear_ps;
-            d->transfer_hi = simd_linear_to_smpte170m_ps;
-        } else if (gamma == "adobe") {
-            d->transfer_lo = simd_adobergb_to_linear_ps;
-            d->transfer_hi = simd_linear_to_adobergb_ps;
-        } else if (gamma == "dcip3") {
-            d->transfer_lo = simd_dcip3_to_linear_ps;
-            d->transfer_hi = simd_linear_to_dcip3_ps;
-        } else if (gamma == "smpte240m") {
-            d->transfer_lo = simd_smpte240m_to_linear_ps;
-            d->transfer_hi = simd_linear_to_smpte240m_ps;
-        } else if (gamma == "smpte2084") {
-            d->transfer_lo = simd_smpte2084_to_linear_ps;
-            d->transfer_hi = simd_linear_to_smpte2084_ps;
-        } else if (gamma == "none") {
-            d->transfer_lo = nullptr;
-            d->transfer_hi = nullptr;
         } else {
-            throw std::runtime_error("invalid gamma specified");
+            switch (gamma) {
+            case VSC_TRANSFER_BT709:
+            case VSC_TRANSFER_BT470_M:
+            case VSC_TRANSFER_BT470_BG:
+            case VSC_TRANSFER_BT601:
+            case VSC_TRANSFER_IEC_61966_2_4:
+            case VSC_TRANSFER_BT2020_10:
+            case VSC_TRANSFER_BT2020_12:
+                d->transfer_lo = simd_smpte170m_to_linear_ps;
+                d->transfer_hi = simd_linear_to_smpte170m_ps;
+                break;
+            case VSC_TRANSFER_ST240_M:
+                d->transfer_lo = simd_smpte240m_to_linear_ps;
+                d->transfer_hi = simd_linear_to_smpte240m_ps;
+                break;
+            case VSC_TRANSFER_IEC_61966_2_1:
+                d->transfer_lo = simd_srgb_to_linear_ps;
+                d->transfer_hi = simd_linear_to_srgb_ps;
+                break;
+            case VSC_TRANSFER_ST2084:
+                d->transfer_lo = simd_smpte2084_to_linear_ps;
+                d->transfer_hi = simd_linear_to_smpte2084_ps;
+                break;
+            case VSC_TRANSFER_LINEAR:
+                d->transfer_lo = nullptr;
+                d->transfer_hi = nullptr;
+                break; 
+            default:
+                throw std::runtime_error("invalid gamma specified");
+            }
         }
         
         std::string_view confine = vsapi->mapGetData(in, "confine", 0, &err);
+        csr_weights_func csr_weights;
         if (err || confine == "inf") {
-            d->csr_weights = csr_weights_inf;
+            csr_weights = csr_weights_inf;
         } else if (confine == "zero") {
-            d->csr_weights = csr_weights_zero;
+            csr_weights = csr_weights_zero;
         } else if (confine == "mirror") {
-            d->csr_weights = csr_weights_mirror;
+            csr_weights = csr_weights_mirror;
         } else {
             throw std::runtime_error("invalid confine specified");
         }
         
         std::string_view kernel = vsapi->mapGetData(in, "kernel", 0, &err);
+        kernel_t kernel_w, kernel_h;
         if (err || kernel == "bilinear") {
-            d->kernel_w = d->kernel_h = kernel_bilinear{};
+            kernel_w = kernel_h = kernel_bilinear{};
         } else if (kernel == "area") {
-            double scale_w = (d->dst_width < d->real_w) ? (d->dst_width / d->real_w) : (d->real_w / d->dst_width);
-            double scale_h = (d->dst_height < d->real_h) ? (d->dst_height / d->real_h) : (d->real_h / d->dst_height);
-            d->kernel_w = kernel_area{scale_w};
-            d->kernel_h = kernel_area{scale_h};
+            double scale_w = (d->dst_width < real_w) ? (d->dst_width / real_w) : (real_w / d->dst_width);
+            double scale_h = (d->dst_height < real_h) ? (d->dst_height / real_h) : (real_h / d->dst_height);
+            kernel_w = kernel_area{scale_w};
+            kernel_h = kernel_area{scale_h};
         } else if (kernel == "magic") {
-            d->kernel_w = d->kernel_h = kernel_magic{};
+            kernel_w = kernel_h = kernel_magic{};
         } else if (kernel == "magic13") {
-            d->kernel_w = d->kernel_h = kernel_magic_2013{};
+            kernel_w = kernel_h = kernel_magic_2013{};
         } else if (kernel == "magic21") {
-            d->kernel_w = d->kernel_h = kernel_magic_2021{};
+            kernel_w = kernel_h = kernel_magic_2021{};
         } else if (kernel == "bicubic") {
             double b = vsapi->mapGetFloat(in, "b", 0, &err);
             if (err) {
@@ -2899,7 +2863,7 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
             if (err) {
                 c = 1.0 / 3.0;
             }
-            d->kernel_w = d->kernel_h = kernel_bicubic{b, c};
+            kernel_w = kernel_h = kernel_bicubic{b, c};
         } else if (kernel == "lanczos") {
             double taps = vsapi->mapGetFloat(in, "taps", 0, &err);
             if (err) {
@@ -2908,7 +2872,7 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
             if (taps < 1.0 || taps > 128.0) {
                 throw std::runtime_error("taps must be between 1 and 128");
             }
-            d->kernel_w = d->kernel_h = kernel_lanczos{taps};
+            kernel_w = kernel_h = kernel_lanczos{taps};
         } else if (kernel == "spline") {
             double taps = vsapi->mapGetFloat(in, "taps", 0, &err);
             if (err) {
@@ -2920,22 +2884,22 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
             if (std::fmod(taps, 1.0) != 0.0) {
                 throw std::runtime_error("taps must be integer");
             }
-            d->kernel_w = d->kernel_h = kernel_spline{taps};
+            kernel_w = kernel_h = kernel_spline{taps};
         } else if (kernel == "spline16") {
-            d->kernel_w = d->kernel_h = kernel_spline16{};
+            kernel_w = kernel_h = kernel_spline16{};
         } else if (kernel == "spline36") {
-            d->kernel_w = d->kernel_h = kernel_spline36{};
+            kernel_w = kernel_h = kernel_spline36{};
         } else if (kernel == "spline64") {
-            d->kernel_w = d->kernel_h = kernel_spline64{};
+            kernel_w = kernel_h = kernel_spline64{};
         } else if (kernel == "spline100") {
-            d->kernel_w = d->kernel_h = kernel_spline100{};
+            kernel_w = kernel_h = kernel_spline100{};
         } else if (kernel == "spline144") {
-            d->kernel_w = d->kernel_h = kernel_spline144{};
+            kernel_w = kernel_h = kernel_spline144{};
         } else if (kernel == "point") {
-            double taps_w = 0.5 * std::min(d->dst_width / d->real_w, 1.0);
-            double taps_h = 0.5 * std::min(d->dst_height / d->real_h, 1.0);
-            d->kernel_w = kernel_point{taps_w};
-            d->kernel_h = kernel_point{taps_h};
+            double taps_w = 0.5 * std::min(d->dst_width / real_w, 1.0);
+            double taps_h = 0.5 * std::min(d->dst_height / real_h, 1.0);
+            kernel_w = kernel_point{taps_w};
+            kernel_h = kernel_point{taps_h};
         } else if (kernel == "blackman") {
             double taps = vsapi->mapGetFloat(in, "taps", 0, &err);
             if (err) {
@@ -2944,7 +2908,7 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
             if (taps < 1.0 || taps > 128.0) {
                 throw std::runtime_error("taps must be between 1 and 128");
             }
-            d->kernel_w = d->kernel_h = kernel_blackman{taps};
+            kernel_w = kernel_h = kernel_blackman{taps};
         } else if (kernel == "nuttall") {
             double taps = vsapi->mapGetFloat(in, "taps", 0, &err);
             if (err) {
@@ -2953,7 +2917,7 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
             if (taps < 1.0 || taps > 128.0) {
                 throw std::runtime_error("taps must be between 1 and 128");
             }
-            d->kernel_w = d->kernel_h = kernel_nuttall{taps};
+            kernel_w = kernel_h = kernel_nuttall{taps};
         } else if (kernel == "kaiser") {
             double taps = vsapi->mapGetFloat(in, "taps", 0, &err);
             if (err) {
@@ -2969,7 +2933,7 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
             if (beta <= 0.0 || beta > 32.0) {
                 throw std::runtime_error("beta must be between 0 and 32");
             }
-            d->kernel_w = d->kernel_h = kernel_kaiser{taps, beta, bessel_i0(beta)};
+            kernel_w = kernel_h = kernel_kaiser{taps, beta, bessel_i0(beta)};
         } else if (kernel == "gauss") {
             double p = vsapi->mapGetFloat(in, "b", 0, &err);
             if (err) {
@@ -2985,7 +2949,7 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
             if (taps < 1.0 || taps > 128.0) {
                 throw std::runtime_error("taps must be between 1 and 128");
             }
-            d->kernel_w = d->kernel_h = kernel_gauss{p / 10.0, taps};
+            kernel_w = kernel_h = kernel_gauss{p / 10.0, taps};
         } else if (kernel == "box") {
             double taps = vsapi->mapGetFloat(in, "taps", 0, &err);
             if (err) {
@@ -2994,7 +2958,7 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
             if (taps < 1.0 || taps > 128.0) {
                 throw std::runtime_error("taps must be between 1 and 128");
             }
-            d->kernel_w = d->kernel_h = kernel_point{taps};
+            kernel_w = kernel_h = kernel_point{taps};
         } else if (kernel == "sinc") {
             double taps = vsapi->mapGetFloat(in, "taps", 0, &err);
             if (err) {
@@ -3003,60 +2967,84 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
             if (taps < 1.0 || taps > 128.0) {
                 throw std::runtime_error("taps must be between 1 and 128");
             }
-            d->kernel_w = d->kernel_h = kernel_sinc{taps};
+            kernel_w = kernel_h = kernel_sinc{taps};
         } else {
             throw std::runtime_error("invalid kernel specified");
         }
         
-        bool process_w = (d->dst_width != d->vi.width || d->real_w != d->vi.width || d->start_w != 0.0);
-        bool process_h = (d->dst_height != d->vi.height || d->real_h != d->vi.height || d->start_h != 0.0);
+        d->process_w = (d->dst_width != d->vi.width || real_w != d->vi.width || start_w != 0.0);
+        d->process_h = (d->dst_height != d->vi.height || real_h != d->vi.height || start_h != 0.0);
         
-        if (!process_w && !process_h) {
+        if (!d->process_w && !d->process_h) {
             vsapi->mapSetNode(out, "clip", d->node, maReplace);
             return;
         }
         
-        if (process_w) {
-            d->luma_w = d->csr_weights(d->kernel_w, d->vi.width, d->dst_width, d->start_w, d->real_w);
+        if (d->process_w) {
+            d->luma_w = csr_weights(kernel_w, d->vi.width, d->dst_width, start_w, real_w);
         }
         
-        if (process_h) {
-            d->luma_h = d->csr_weights(d->kernel_h, d->vi.height, d->dst_height, d->start_h, d->real_h);
+        if (d->process_h) {
+            d->luma_h = csr_weights(kernel_h, d->vi.height, d->dst_height, start_h, real_h);
         }
         
-        if (process_w && process_h) {
-            if (d->vi.format.bytesPerSample == 1) {
-                d->resize_width = resize_width_half_8;
-                d->resize_height = resize_height_half_8;
-            } else if (d->vi.format.bytesPerSample == 2) {
-                d->resize_width = resize_width_half_16;
-                d->resize_height = resize_height_half_16;
-            } else {
-                d->resize_width = resize_width_half_32;
-                d->resize_height = resize_height_half_32;
+        bool chroma_process_w = d->process_w && d->vi.format.subSamplingW;
+        bool chroma_process_h = d->process_h && d->vi.format.subSamplingH;
+        
+        if (chroma_process_w || chroma_process_h) {
+            const VSFrame* src = vsapi->getFrame(0, d->node, nullptr, 0);
+            if (!src) {
+                throw std::runtime_error("an error occurred while opening frame \"0\" to retrieve the \"_ChromaLocation\" frame property");
             }
-        } else if (process_w) {
-            if (d->vi.format.bytesPerSample == 1) {
-                d->resize_width = resize_width_single_8;
-            } else if (d->vi.format.bytesPerSample == 2) {
-                d->resize_width = resize_width_single_16;
-            } else {
-                d->resize_width = resize_width_single_32;
+            const VSMap* props = vsapi->getFramePropertiesRO(src);
+            d->chromaloc = vsapi->mapGetIntSaturated(props, "_ChromaLocation", 0, &err);
+            vsapi->freeFrame(src);
+            if (err) {
+                throw std::runtime_error("the \"_ChromaLocation\" frame property is missing");
             }
-            d->resize_height = nullptr;
-        } else if (process_h) {
-            d->resize_width = nullptr;
-            if (d->vi.format.bytesPerSample == 1) {
-                d->resize_height = resize_height_single_8;
-            } else if (d->vi.format.bytesPerSample == 2) {
-                d->resize_height = resize_height_single_16;
-            } else {
-                d->resize_height = resize_height_single_32;
+            if (d->chromaloc < VSC_CHROMA_LEFT || d->chromaloc > VSC_CHROMA_BOTTOM) {
+                throw std::runtime_error("the \"_ChromaLocation\" frame property has an unsupported value");
+            }
+            
+            if (chroma_process_w) {
+                int chroma_src_w = d->vi.width >> d->vi.format.subSamplingW;
+                int chroma_dst_w = d->dst_width >> d->vi.format.subSamplingW;
+                double chroma_start_w = start_w / (1 << d->vi.format.subSamplingW);
+                double chroma_real_w = real_w / (1 << d->vi.format.subSamplingW);
+                if (d->chromaloc == VSC_CHROMA_LEFT || d->chromaloc == VSC_CHROMA_TOP_LEFT || d->chromaloc == VSC_CHROMA_BOTTOM_LEFT) {
+                    double offset = ((1 << d->vi.format.subSamplingW) - 1) / 2.0;
+                    chroma_start_w += offset / (1 << d->vi.format.subSamplingW) - offset * chroma_real_w / d->dst_width;
+                }
+                d->chroma_w = csr_weights(kernel_w, chroma_src_w, chroma_dst_w, chroma_start_w, chroma_real_w);
+            }
+            
+            if (chroma_process_h) {
+                int chroma_src_h = d->vi.height >> d->vi.format.subSamplingH;
+                int chroma_dst_h = d->dst_height >> d->vi.format.subSamplingH;
+                double chroma_start_h = start_h / (1 << d->vi.format.subSamplingH);
+                double chroma_real_h = real_h / (1 << d->vi.format.subSamplingH);
+                if (d->chromaloc == VSC_CHROMA_TOP_LEFT || d->chromaloc == VSC_CHROMA_TOP) {
+                    double offset = ((1 << d->vi.format.subSamplingH) - 1) / 2.0;
+                    chroma_start_h += offset / (1 << d->vi.format.subSamplingH) - offset * chroma_real_h / d->dst_height;
+                } else if (d->chromaloc == VSC_CHROMA_BOTTOM_LEFT || d->chromaloc == VSC_CHROMA_BOTTOM) {
+                    double offset = ((1 << d->vi.format.subSamplingH) - 1) / 2.0;
+                    chroma_start_h -= offset / (1 << d->vi.format.subSamplingH) - offset * chroma_real_h / d->dst_height;
+                }
+                d->chroma_h = csr_weights(kernel_h, chroma_src_h, chroma_dst_h, chroma_start_h, chroma_real_h);
             }
         }
     } catch (const std::exception& e) {
         vsapi->mapSetError(out, ("Resize: "s + e.what()).c_str());
         return;
+    }
+    
+    VSFilterGetFrame GetFrame;
+    if (d->vi.format.bytesPerSample == 1) {
+        GetFrame = ResizeGetFrame<uint8_t>;
+    } else if (d->vi.format.bytesPerSample == 2) {
+        GetFrame = ResizeGetFrame<uint16_t>;
+    } else {
+        GetFrame = ResizeGetFrame<float>;
     }
     
     VSVideoInfo vi = d->vi;
@@ -3068,7 +3056,7 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
     d->vi.format.sampleType = stFloat;
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
-    vsapi->createVideoFilter(out, "Resize", &vi, ResizeGetFrame, FilterFree<ResizeData>, fmParallel, deps, 1, d.get(), core);
+    vsapi->createVideoFilter(out, "Resize", &vi, GetFrame, FilterFree<ResizeData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -3083,13 +3071,10 @@ private:
 public:
     VSNode* node = nullptr;
     const VSVideoInfo* vi;
-    int dst_width, dst_height;
-    double start_w, start_h, real_w, real_h, reg;
-    kernel_t kernel_w, kernel_h;
-    csr_weights_func csr_weights;
+    int dst_width, dst_height, chromaloc = -1;
     bool process_w, process_h;
-    csr_t luma_w, luma_h;
-    banded_t luma_b_w, luma_b_h;
+    csr_t luma_w, luma_h, chroma_w, chroma_h;
+    banded_t luma_b_w, luma_b_h, chroma_b_w, chroma_b_h;
     explicit DescaleData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
     ~DescaleData() { vsapi->freeNode(node); }
 };
@@ -3158,7 +3143,7 @@ static banded_t banded_gramian_from_csr(const csr_t& csr, double reg) {
     return banded_t{csr.col_n, kd, std::move(banded)};
 }
 
-static void banded_cholesky_from_gramian(const banded_t& banded) noexcept {
+static void banded_cholesky_from_gramian(const banded_t& banded, int reg_idx) {
     int kf = banded.kd + 1;
     
     for (int i = 0; i < banded.row_n; i++) {
@@ -3167,6 +3152,12 @@ static void banded_cholesky_from_gramian(const banded_t& banded) noexcept {
         for (int j = j_start; j < i; j++) {
             double vij = banded.values[j * kf + (i - j)];
             acc -= vij * vij;
+        }
+        if (acc <= 0.0) {
+            throw std::runtime_error("the gramian is not SPD at reg[" + std::to_string(reg_idx) + "]");
+        }
+        if (acc < std::numeric_limits<double>::epsilon()) {
+            throw std::runtime_error("the gramian is ill-conditioned at reg[" + std::to_string(reg_idx) + "]");
         }
         double vii = std::sqrt(acc);
         banded.values[i * kf] = vii;
@@ -3377,54 +3368,20 @@ static const VSFrame* VS_CC DescaleGetFrame(
     } else if (activationReason == arAllFramesReady) {
         const VSFrame* src = vsapi->getFrameFilter(n, d->node, frameCtx);
         const VSVideoFormat* fi = vsapi->getVideoFrameFormat(src);
-        const VSMap* props = vsapi->getFramePropertiesRO(src);
         VSFrame* tmp = nullptr;
         VSFrame* dst = nullptr;
         
         try {
             int err;
-            int chromaloc = vsapi->mapGetIntSaturated(props, "_ChromaLocation", 0, &err);
-            if (err && (fi->subSamplingW || fi->subSamplingH)) {
-                throw std::runtime_error("the \"_ChromaLocation\" frame property is missing");
-            }
-            if (chromaloc < VSC_CHROMA_LEFT || chromaloc > VSC_CHROMA_BOTTOM) {
-                throw std::runtime_error("the \"_ChromaLocation\" frame property has an unsupported value");
-            }
-            
-            csr_t chroma_w{}, chroma_h{};
-            banded_t chroma_b_w{}, chroma_b_h{};
-            
-            if (d->process_w && fi->subSamplingW) {
-                int chroma_src_w = d->vi->width >> fi->subSamplingW;
-                int chroma_dst_w = d->dst_width >> fi->subSamplingW;
-                double start_w = d->start_w / (1 << fi->subSamplingW);
-                double real_w = d->real_w / (1 << fi->subSamplingW);
-                if (chromaloc == VSC_CHROMA_LEFT || chromaloc == VSC_CHROMA_TOP_LEFT || chromaloc == VSC_CHROMA_BOTTOM_LEFT) {
-                    double offset = ((1 << fi->subSamplingW) - 1) / 2.0;
-                    start_w += offset / (1 << fi->subSamplingW) - offset * real_w / d->vi->width;
+            if (d->chromaloc != -1) {
+                const VSMap* props = vsapi->getFramePropertiesRO(src);
+                int chromaloc = vsapi->mapGetIntSaturated(props, "_ChromaLocation", 0, &err);
+                if (err) {
+                    throw std::runtime_error("the \"_ChromaLocation\" frame property is missing");
                 }
-                csr_t temp = d->csr_weights(d->kernel_w, chroma_dst_w, chroma_src_w, start_w, real_w);
-                chroma_w = csr_transpose(temp);
-                chroma_b_w = banded_gramian_from_csr(temp, d->reg);
-                banded_cholesky_from_gramian(chroma_b_w);
-            }
-            
-            if (d->process_h && fi->subSamplingH) {
-                int chroma_src_h = d->vi->height >> fi->subSamplingH;
-                int chroma_dst_h = d->dst_height >> fi->subSamplingH;
-                double start_h = d->start_h / (1 << fi->subSamplingH);
-                double real_h = d->real_h / (1 << fi->subSamplingH);
-                if (chromaloc == VSC_CHROMA_TOP_LEFT || chromaloc == VSC_CHROMA_TOP) {
-                    double offset = ((1 << fi->subSamplingH) - 1) / 2.0;
-                    start_h += offset / (1 << fi->subSamplingH) - offset * real_h / d->vi->height;
-                } else if (chromaloc == VSC_CHROMA_BOTTOM_LEFT || chromaloc == VSC_CHROMA_BOTTOM) {
-                    double offset = ((1 << fi->subSamplingH) - 1) / 2.0;
-                    start_h -= offset / (1 << fi->subSamplingH) - offset * real_h / d->vi->height;
+                if (chromaloc != d->chromaloc) {
+                    throw std::runtime_error("the \"_ChromaLocation\" frame property unexpectedly changed its value");
                 }
-                csr_t temp = d->csr_weights(d->kernel_h, chroma_dst_h, chroma_src_h, start_h, real_h);
-                chroma_h = csr_transpose(temp);
-                chroma_b_h = banded_gramian_from_csr(temp, d->reg);
-                banded_cholesky_from_gramian(chroma_b_h);
             }
             
             if (d->process_w && d->process_h) {
@@ -3449,12 +3406,12 @@ static const VSFrame* VS_CC DescaleGetFrame(
                 
                 if (d->process_w && d->process_h) {
                     float* tmpp = (float*)vsapi->getWritePtr(tmp, plane);
-                    descale_width(srcp, tmpp, src_stride, dst_stride, src_w, src_h, dst_w, sub_w ? chroma_w : d->luma_w, sub_w ? chroma_b_w : d->luma_b_w);
-                    descale_height(tmpp, dstp, dst_stride, dst_w, src_h, dst_h, sub_h ? chroma_h : d->luma_h, sub_h ? chroma_b_h : d->luma_b_h);
+                    descale_width(srcp, tmpp, src_stride, dst_stride, src_w, src_h, dst_w, sub_w ? d->chroma_w : d->luma_w, sub_w ? d->chroma_b_w : d->luma_b_w);
+                    descale_height(tmpp, dstp, dst_stride, dst_w, src_h, dst_h, sub_h ? d->chroma_h : d->luma_h, sub_h ? d->chroma_b_h : d->luma_b_h);
                 } else if (d->process_w) {
-                    descale_width(srcp, dstp, src_stride, dst_stride, src_w, src_h, dst_w, sub_w ? chroma_w : d->luma_w, sub_w ? chroma_b_w : d->luma_b_w);
+                    descale_width(srcp, dstp, src_stride, dst_stride, src_w, src_h, dst_w, sub_w ? d->chroma_w : d->luma_w, sub_w ? d->chroma_b_w : d->luma_b_w);
                 } else {
-                    descale_height(srcp, dstp, dst_stride, dst_w, src_h, dst_h, sub_h ? chroma_h : d->luma_h, sub_h ? chroma_b_h : d->luma_b_h);
+                    descale_height(srcp, dstp, dst_stride, dst_w, src_h, dst_h, sub_h ? d->chroma_h : d->luma_h, sub_h ? d->chroma_b_h : d->luma_b_h);
                 }
             }
         } catch (const std::exception& e) {
@@ -3505,84 +3462,93 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
         
         int err;
         
-        d->start_w = vsapi->mapGetFloat(in, "src_left", 0, &err);
+        double start_w = vsapi->mapGetFloat(in, "src_left", 0, &err);
         if (err) {
-            d->start_w = 0.0;
+            start_w = 0.0;
         }
         
-        if (d->start_w <= -d->dst_width || d->start_w >= d->dst_width) {
+        if (start_w <= -d->dst_width || start_w >= d->dst_width) {
             throw std::runtime_error("\"src_left\" must be between \"-width\" and \"width\"");
         }
         
-        d->start_h = vsapi->mapGetFloat(in, "src_top", 0, &err);
+        double start_h = vsapi->mapGetFloat(in, "src_top", 0, &err);
         if (err) {
-            d->start_h = 0.0;
+            start_h = 0.0;
         }
         
-        if (d->start_h <= -d->dst_height || d->start_h >= d->dst_height) {
+        if (start_h <= -d->dst_height || start_h >= d->dst_height) {
             throw std::runtime_error("\"src_top\" must be between \"-height\" and \"height\"");
         }
         
-        d->real_w = vsapi->mapGetFloat(in, "src_width", 0, &err);
+        double real_w = vsapi->mapGetFloat(in, "src_width", 0, &err);
         if (err) {
-            d->real_w = (double)d->dst_width;
+            real_w = (double)d->dst_width;
         }
         
-        if (d->real_w <= d->start_w - d->dst_width || d->real_w >= d->dst_width * 2) {
+        if (real_w <= start_w - d->dst_width || real_w >= d->dst_width * 2) {
             throw std::runtime_error("\"src_width\" must be between \"src_left - width\" and \"width * 2\"");
         }
         
-        if (d->real_w <= 0.0) {
-            d->real_w += d->dst_width - d->start_w;
+        if (real_w <= 0.0) {
+            real_w += d->dst_width - start_w;
         }
         
-        d->real_h = vsapi->mapGetFloat(in, "src_height", 0, &err);
+        double real_h = vsapi->mapGetFloat(in, "src_height", 0, &err);
         if (err) {
-            d->real_h = (double)d->dst_height;
+            real_h = (double)d->dst_height;
         }
         
-        if (d->real_h <= d->start_h - d->dst_height || d->real_h >= d->dst_height * 2) {
+        if (real_h <= start_h - d->dst_height || real_h >= d->dst_height * 2) {
             throw std::runtime_error("\"src_height\" must be between \"src_top - height\" and \"height * 2\"");
         }
         
-        if (d->real_h <= 0.0) {
-            d->real_h += d->dst_height - d->start_h;
+        if (real_h <= 0.0) {
+            real_h += d->dst_height - start_h;
         }
         
-        d->reg = vsapi->mapGetFloat(in, "reg", 0, &err);
-        if (err) {
-            d->reg = 1e-8;
+        const int m = vsapi->mapNumElements(in, "reg");
+        if (m > 4) {
+            throw std::runtime_error("the number of \"reg\" cannot be greater than 4");
+        }
+        if (m == 3) {
+            throw std::runtime_error("the number of \"reg\" cannot be equal to 3");
         }
         
-        if (d->reg < 1e-16 || d->reg >= 1.0) {
-            throw std::runtime_error("\"reg\" must be between 1e-16 and 1");
+        double reg[4] = {1e-8, 1e-8, 1e-8, 1e-8};
+        for (int i = 0; i < 4; i++) {
+            reg[i] = (i < m) ? vsapi->mapGetFloat(in, "reg", i, nullptr) : reg[std::max(i - 2, 0)];
+            if (reg[i] < std::numeric_limits<double>::epsilon() || reg[i] >= 1.0) {
+                throw std::runtime_error("\"reg\" must be between 2.22e-16 (double epsilon) and 1");
+            }
         }
         
         std::string_view confine = vsapi->mapGetData(in, "confine", 0, &err);
+        csr_weights_func csr_weights;
         if (err || confine == "inf") {
-            d->csr_weights = csr_weights_inf;
+            csr_weights = csr_weights_inf;
         } else if (confine == "zero") {
-            d->csr_weights = csr_weights_zero;
+            csr_weights = csr_weights_zero;
         } else if (confine == "mirror") {
-            d->csr_weights = csr_weights_mirror;
+            csr_weights = csr_weights_mirror;
         } else {
             throw std::runtime_error("invalid confine specified");
         }
         
         std::string_view kernel = vsapi->mapGetData(in, "kernel", 0, &err);
+        kernel_t kernel_w, kernel_h;
         if (err || kernel == "bilinear") {
-            d->kernel_w = d->kernel_h = kernel_bilinear{};
+            kernel_w = kernel_h = kernel_bilinear{};
         } else if (kernel == "area") {
-            double scale_w = d->real_w / d->vi->width;
-            double scale_h = d->real_h / d->vi->height;
-            d->kernel_w = kernel_area{scale_w};
-            d->kernel_h = kernel_area{scale_h};
+            double scale_w = real_w / d->vi->width;
+            double scale_h = real_h / d->vi->height;
+            kernel_w = kernel_area{scale_w};
+            kernel_h = kernel_area{scale_h};
         } else if (kernel == "magic") {
-            d->kernel_w = d->kernel_h = kernel_magic{};
+            kernel_w = kernel_h = kernel_magic{};
         } else if (kernel == "magic13") {
-            d->kernel_w = d->kernel_h = kernel_magic_2013{};
+            kernel_w = kernel_h = kernel_magic_2013{};
         } else if (kernel == "magic21") {
-            d->kernel_w = d->kernel_h = kernel_magic_2021{};
+            kernel_w = kernel_h = kernel_magic_2021{};
         } else if (kernel == "bicubic") {
             double b = vsapi->mapGetFloat(in, "b", 0, &err);
             if (err) {
@@ -3592,7 +3558,7 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
             if (err) {
                 c = 1.0 / 3.0;
             }
-            d->kernel_w = d->kernel_h = kernel_bicubic{b, c};
+            kernel_w = kernel_h = kernel_bicubic{b, c};
         } else if (kernel == "lanczos") {
             double taps = vsapi->mapGetFloat(in, "taps", 0, &err);
             if (err) {
@@ -3601,7 +3567,7 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
             if (taps < 1.0 || taps > 128.0) {
                 throw std::runtime_error("taps must be between 1 and 128");
             }
-            d->kernel_w = d->kernel_h = kernel_lanczos{taps};
+            kernel_w = kernel_h = kernel_lanczos{taps};
         } else if (kernel == "spline") {
             double taps = vsapi->mapGetFloat(in, "taps", 0, &err);
             if (err) {
@@ -3613,19 +3579,19 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
             if (std::fmod(taps, 1.0) != 0.0) {
                 throw std::runtime_error("taps must be integer");
             }
-            d->kernel_w = d->kernel_h = kernel_spline{taps};
+            kernel_w = kernel_h = kernel_spline{taps};
         } else if (kernel == "spline16") {
-            d->kernel_w = d->kernel_h = kernel_spline16{};
+            kernel_w = kernel_h = kernel_spline16{};
         } else if (kernel == "spline36") {
-            d->kernel_w = d->kernel_h = kernel_spline36{};
+            kernel_w = kernel_h = kernel_spline36{};
         } else if (kernel == "spline64") {
-            d->kernel_w = d->kernel_h = kernel_spline64{};
+            kernel_w = kernel_h = kernel_spline64{};
         } else if (kernel == "spline100") {
-            d->kernel_w = d->kernel_h = kernel_spline100{};
+            kernel_w = kernel_h = kernel_spline100{};
         } else if (kernel == "spline144") {
-            d->kernel_w = d->kernel_h = kernel_spline144{};
+            kernel_w = kernel_h = kernel_spline144{};
         } else if (kernel == "point") {
-            d->kernel_w = d->kernel_h = kernel_point{0.5};
+            kernel_w = kernel_h = kernel_point{0.5};
         } else if (kernel == "blackman") {
             double taps = vsapi->mapGetFloat(in, "taps", 0, &err);
             if (err) {
@@ -3634,7 +3600,7 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
             if (taps < 1.0 || taps > 128.0) {
                 throw std::runtime_error("taps must be between 1 and 128");
             }
-            d->kernel_w = d->kernel_h = kernel_blackman{taps};
+            kernel_w = kernel_h = kernel_blackman{taps};
         } else if (kernel == "nuttall") {
             double taps = vsapi->mapGetFloat(in, "taps", 0, &err);
             if (err) {
@@ -3643,7 +3609,7 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
             if (taps < 1.0 || taps > 128.0) {
                 throw std::runtime_error("taps must be between 1 and 128");
             }
-            d->kernel_w = d->kernel_h = kernel_nuttall{taps};
+            kernel_w = kernel_h = kernel_nuttall{taps};
         } else if (kernel == "kaiser") {
             double taps = vsapi->mapGetFloat(in, "taps", 0, &err);
             if (err) {
@@ -3659,7 +3625,7 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
             if (beta <= 0.0 || beta > 32.0) {
                 throw std::runtime_error("beta must be between 0 and 32");
             }
-            d->kernel_w = d->kernel_h = kernel_kaiser{taps, beta, bessel_i0(beta)};
+            kernel_w = kernel_h = kernel_kaiser{taps, beta, bessel_i0(beta)};
         } else if (kernel == "gauss") {
             double p = vsapi->mapGetFloat(in, "b", 0, &err);
             if (err) {
@@ -3675,7 +3641,7 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
             if (taps < 1.0 || taps > 128.0) {
                 throw std::runtime_error("taps must be between 1 and 128");
             }
-            d->kernel_w = d->kernel_h = kernel_gauss{p / 10.0, taps};
+            kernel_w = kernel_h = kernel_gauss{p / 10.0, taps};
         } else if (kernel == "box") {
             double taps = vsapi->mapGetFloat(in, "taps", 0, &err);
             if (err) {
@@ -3684,7 +3650,7 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
             if (taps < 1.0 || taps > 128.0) {
                 throw std::runtime_error("taps must be between 1 and 128");
             }
-            d->kernel_w = d->kernel_h = kernel_point{taps};
+            kernel_w = kernel_h = kernel_point{taps};
         } else if (kernel == "sinc") {
             double taps = vsapi->mapGetFloat(in, "taps", 0, &err);
             if (err) {
@@ -3693,13 +3659,13 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
             if (taps < 1.0 || taps > 128.0) {
                 throw std::runtime_error("taps must be between 1 and 128");
             }
-            d->kernel_w = d->kernel_h = kernel_sinc{taps};
+            kernel_w = kernel_h = kernel_sinc{taps};
         } else {
             throw std::runtime_error("invalid kernel specified");
         }
         
-        d->process_w = (d->dst_width != d->vi->width || d->real_w != d->dst_width || d->start_w != 0.0);
-        d->process_h = (d->dst_height != d->vi->height || d->real_h != d->dst_height || d->start_h != 0.0);
+        d->process_w = (d->dst_width != d->vi->width || real_w != d->dst_width || start_w != 0.0);
+        d->process_h = (d->dst_height != d->vi->height || real_h != d->dst_height || start_h != 0.0);
         
         if (!d->process_w && !d->process_h) {
             vsapi->mapSetNode(out, "clip", d->node, maReplace);
@@ -3707,17 +3673,69 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
         }
         
         if (d->process_w) {
-            csr_t temp = d->csr_weights(d->kernel_w, d->dst_width, d->vi->width, d->start_w, d->real_w);
+            csr_t temp = csr_weights(kernel_w, d->dst_width, d->vi->width, start_w, real_w);
             d->luma_w = csr_transpose(temp);
-            d->luma_b_w = banded_gramian_from_csr(temp, d->reg);
-            banded_cholesky_from_gramian(d->luma_b_w);
+            d->luma_b_w = banded_gramian_from_csr(temp, reg[0]);
+            banded_cholesky_from_gramian(d->luma_b_w, 0);
         }
         
         if (d->process_h) {
-            csr_t temp = d->csr_weights(d->kernel_h, d->dst_height, d->vi->height, d->start_h, d->real_h);
+            csr_t temp = csr_weights(kernel_h, d->dst_height, d->vi->height, start_h, real_h);
             d->luma_h = csr_transpose(temp);
-            d->luma_b_h = banded_gramian_from_csr(temp, d->reg);
-            banded_cholesky_from_gramian(d->luma_b_h);
+            d->luma_b_h = banded_gramian_from_csr(temp, reg[1]);
+            banded_cholesky_from_gramian(d->luma_b_h, 1);
+        }
+        
+        bool chroma_process_w = d->process_w && d->vi->format.subSamplingW;
+        bool chroma_process_h = d->process_h && d->vi->format.subSamplingH;
+        
+        if (chroma_process_w || chroma_process_h) {
+            const VSFrame* src = vsapi->getFrame(0, d->node, nullptr, 0);
+            if (!src) {
+                throw std::runtime_error("an error occurred while opening frame \"0\" to retrieve the \"_ChromaLocation\" frame property");
+            }
+            const VSMap* props = vsapi->getFramePropertiesRO(src);
+            d->chromaloc = vsapi->mapGetIntSaturated(props, "_ChromaLocation", 0, &err);
+            vsapi->freeFrame(src);
+            if (err) {
+                throw std::runtime_error("the \"_ChromaLocation\" frame property is missing");
+            }
+            if (d->chromaloc < VSC_CHROMA_LEFT || d->chromaloc > VSC_CHROMA_BOTTOM) {
+                throw std::runtime_error("the \"_ChromaLocation\" frame property has an unsupported value");
+            }
+            
+            if (chroma_process_w) {
+                int chroma_src_w = d->vi->width >> d->vi->format.subSamplingW;
+                int chroma_dst_w = d->dst_width >> d->vi->format.subSamplingW;
+                double chroma_start_w = start_w / (1 << d->vi->format.subSamplingW);
+                double chroma_real_w = real_w / (1 << d->vi->format.subSamplingW);
+                if (d->chromaloc == VSC_CHROMA_LEFT || d->chromaloc == VSC_CHROMA_TOP_LEFT || d->chromaloc == VSC_CHROMA_BOTTOM_LEFT) {
+                    double offset = ((1 << d->vi->format.subSamplingW) - 1) / 2.0;
+                    chroma_start_w += offset / (1 << d->vi->format.subSamplingW) - offset * chroma_real_w / d->vi->width;
+                }
+                csr_t temp = csr_weights(kernel_w, chroma_dst_w, chroma_src_w, chroma_start_w, chroma_real_w);
+                d->chroma_w = csr_transpose(temp);
+                d->chroma_b_w = banded_gramian_from_csr(temp, reg[2]);
+                banded_cholesky_from_gramian(d->chroma_b_w, 2);
+            }
+            
+            if (chroma_process_h) {
+                int chroma_src_h = d->vi->height >> d->vi->format.subSamplingH;
+                int chroma_dst_h = d->dst_height >> d->vi->format.subSamplingH;
+                double chroma_start_h = start_h / (1 << d->vi->format.subSamplingH);
+                double chroma_real_h = real_h / (1 << d->vi->format.subSamplingH);
+                if (d->chromaloc == VSC_CHROMA_TOP_LEFT || d->chromaloc == VSC_CHROMA_TOP) {
+                    double offset = ((1 << d->vi->format.subSamplingH) - 1) / 2.0;
+                    chroma_start_h += offset / (1 << d->vi->format.subSamplingH) - offset * chroma_real_h / d->vi->height;
+                } else if (d->chromaloc == VSC_CHROMA_BOTTOM_LEFT || d->chromaloc == VSC_CHROMA_BOTTOM) {
+                    double offset = ((1 << d->vi->format.subSamplingH) - 1) / 2.0;
+                    chroma_start_h -= offset / (1 << d->vi->format.subSamplingH) - offset * chroma_real_h / d->vi->height;
+                }
+                csr_t temp = csr_weights(kernel_h, chroma_dst_h, chroma_src_h, chroma_start_h, chroma_real_h);
+                d->chroma_h = csr_transpose(temp);
+                d->chroma_b_h = banded_gramian_from_csr(temp, reg[3]);
+                banded_cholesky_from_gramian(d->chroma_b_h, 3);
+            }
         }
     } catch (const std::exception& e) {
         vsapi->mapSetError(out, ("Descale: "s + e.what()).c_str());
@@ -3730,6 +3748,593 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
     vsapi->createVideoFilter(out, "Descale", &vi, DescaleGetFrame, FilterFree<DescaleData>, fmParallel, deps, 1, d.get(), core);
+    d.release();
+}
+
+using matrix_func = __m256 (*)(__m256, __m256, __m256);
+
+struct ConvertData {
+private:
+    const VSAPI* vsapi;
+public:
+    VSNode* node = nullptr;
+    VSVideoInfo vi;
+    matrix_func matrix0, matrix1, matrix2;
+    explicit ConvertData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
+    ~ConvertData() { vsapi->freeNode(node); }
+};
+
+static __m256 simd_bt601_rgb2y_ps(__m256 r, __m256 g, __m256 b) noexcept {
+    __m256 temp = _mm256_mul_ps(r, _mm256_set1_ps(0.299F));
+    temp = _mm256_fmadd_ps(g, _mm256_set1_ps(0.587F), temp);
+    return _mm256_fmadd_ps(b, _mm256_set1_ps(0.114F), temp);
+}
+
+static __m256 simd_bt601_rgb2u_ps(__m256 r, __m256 g, __m256 b) noexcept {
+    __m256 temp = _mm256_mul_ps(r, _mm256_set1_ps(-0.1687359F));
+    temp = _mm256_fmadd_ps(g, _mm256_set1_ps(-0.3312641F), temp);
+    return _mm256_fmadd_ps(b, _mm256_set1_ps(0.5F), temp);
+}
+
+static __m256 simd_bt601_rgb2v_ps(__m256 r, __m256 g, __m256 b) noexcept {
+    __m256 temp = _mm256_mul_ps(r, _mm256_set1_ps(0.5F));
+    temp = _mm256_fmadd_ps(g, _mm256_set1_ps(-0.4186876F), temp);
+    return _mm256_fmadd_ps(b, _mm256_set1_ps(-0.0813124F), temp);
+}
+
+static __m256 simd_bt601_yuv2r_ps(__m256 y, __m256 u UNUSED, __m256 v) noexcept {
+    return _mm256_fmadd_ps(v, _mm256_set1_ps(1.402F), y);
+}
+
+static __m256 simd_bt601_yuv2g_ps(__m256 y, __m256 u, __m256 v) noexcept {
+    __m256 temp = _mm256_fmadd_ps(u, _mm256_set1_ps(-0.3441363F), y);
+    return _mm256_fmadd_ps(v, _mm256_set1_ps(-0.7141363F), temp);
+}
+
+static __m256 simd_bt601_yuv2b_ps(__m256 y, __m256 u, __m256 v UNUSED) noexcept {
+    return _mm256_fmadd_ps(u, _mm256_set1_ps(1.772F), y);
+}
+
+static __m256 simd_bt709_rgb2y_ps(__m256 r, __m256 g, __m256 b) noexcept {
+    __m256 temp = _mm256_mul_ps(r, _mm256_set1_ps(0.2126F));
+    temp = _mm256_fmadd_ps(g, _mm256_set1_ps(0.7152F), temp);
+    return _mm256_fmadd_ps(b, _mm256_set1_ps(0.0722F), temp);
+}
+
+static __m256 simd_bt709_rgb2u_ps(__m256 r, __m256 g, __m256 b) noexcept {
+    __m256 temp = _mm256_mul_ps(r, _mm256_set1_ps(-0.1145721F));
+    temp = _mm256_fmadd_ps(g, _mm256_set1_ps(-0.3854279F), temp);
+    return _mm256_fmadd_ps(b, _mm256_set1_ps(0.5F), temp);
+}
+
+static __m256 simd_bt709_rgb2v_ps(__m256 r, __m256 g, __m256 b) noexcept {
+    __m256 temp = _mm256_mul_ps(r, _mm256_set1_ps(0.5F));
+    temp = _mm256_fmadd_ps(g, _mm256_set1_ps(-0.4541529F), temp);
+    return _mm256_fmadd_ps(b, _mm256_set1_ps(-0.0458471F), temp);
+}
+
+static __m256 simd_bt709_yuv2r_ps(__m256 y, __m256 u UNUSED, __m256 v) noexcept {
+    return _mm256_fmadd_ps(v, _mm256_set1_ps(1.5748F), y);
+}
+
+static __m256 simd_bt709_yuv2g_ps(__m256 y, __m256 u, __m256 v) noexcept {
+    __m256 temp = _mm256_fmadd_ps(u, _mm256_set1_ps(-0.18732427F), y);
+    return _mm256_fmadd_ps(v, _mm256_set1_ps(-0.46812427F), temp);
+}
+
+static __m256 simd_bt709_yuv2b_ps(__m256 y, __m256 u, __m256 v UNUSED) noexcept {
+    return _mm256_fmadd_ps(u, _mm256_set1_ps(1.8556F), y);
+}
+
+static __m256 simd_bt2020_rgb2y_ps(__m256 r, __m256 g, __m256 b) noexcept {
+    __m256 temp = _mm256_mul_ps(r, _mm256_set1_ps(0.2627F));
+    temp = _mm256_fmadd_ps(g, _mm256_set1_ps(0.678F), temp);
+    return _mm256_fmadd_ps(b, _mm256_set1_ps(0.0593F), temp);
+}
+
+static __m256 simd_bt2020_rgb2u_ps(__m256 r, __m256 g, __m256 b) noexcept {
+    __m256 temp = _mm256_mul_ps(r, _mm256_set1_ps(-0.1396301F));
+    temp = _mm256_fmadd_ps(g, _mm256_set1_ps(-0.3603699F), temp);
+    return _mm256_fmadd_ps(b, _mm256_set1_ps(0.5F), temp);
+}
+
+static __m256 simd_bt2020_rgb2v_ps(__m256 r, __m256 g, __m256 b) noexcept {
+    __m256 temp = _mm256_mul_ps(r, _mm256_set1_ps(0.5F));
+    temp = _mm256_fmadd_ps(g, _mm256_set1_ps(-0.4597857F), temp);
+    return _mm256_fmadd_ps(b, _mm256_set1_ps(-0.0402143F), temp);
+}
+
+static __m256 simd_bt2020_yuv2r_ps(__m256 y, __m256 u UNUSED, __m256 v) noexcept {
+    return _mm256_fmadd_ps(v, _mm256_set1_ps(1.4746F), y);
+}
+
+static __m256 simd_bt2020_yuv2g_ps(__m256 y, __m256 u, __m256 v) noexcept {
+    __m256 temp = _mm256_fmadd_ps(u, _mm256_set1_ps(-0.1645531F), y);
+    return _mm256_fmadd_ps(v, _mm256_set1_ps(-0.5713531F), temp);
+}
+
+static __m256 simd_bt2020_yuv2b_ps(__m256 y, __m256 u, __m256 v UNUSED) noexcept {
+    return _mm256_fmadd_ps(u, _mm256_set1_ps(1.8814F), y);
+}
+
+static __m256 simd_smpte240m_rgb2y_ps(__m256 r, __m256 g, __m256 b) noexcept {
+    __m256 temp = _mm256_mul_ps(r, _mm256_set1_ps(0.2122F));
+    temp = _mm256_fmadd_ps(g, _mm256_set1_ps(0.7013F), temp);
+    return _mm256_fmadd_ps(b, _mm256_set1_ps(0.0865F), temp);
+}
+
+static __m256 simd_smpte240m_rgb2u_ps(__m256 r, __m256 g, __m256 b) noexcept {
+    __m256 temp = _mm256_mul_ps(r, _mm256_set1_ps(-0.1161467F));
+    temp = _mm256_fmadd_ps(g, _mm256_set1_ps(-0.3838533F), temp);
+    return _mm256_fmadd_ps(b, _mm256_set1_ps(0.5F), temp);
+}
+
+static __m256 simd_smpte240m_rgb2v_ps(__m256 r, __m256 g, __m256 b) noexcept {
+    __m256 temp = _mm256_mul_ps(r, _mm256_set1_ps(0.5F));
+    temp = _mm256_fmadd_ps(g, _mm256_set1_ps(-0.4451003F), temp);
+    return _mm256_fmadd_ps(b, _mm256_set1_ps(-0.0548997F), temp);
+}
+
+static __m256 simd_smpte240m_yuv2r_ps(__m256 y, __m256 u UNUSED, __m256 v) noexcept {
+    return _mm256_fmadd_ps(v, _mm256_set1_ps(1.5756F), y);
+}
+
+static __m256 simd_smpte240m_yuv2g_ps(__m256 y, __m256 u, __m256 v) noexcept {
+    __m256 temp = _mm256_fmadd_ps(u, _mm256_set1_ps(-0.2253465F), y);
+    return _mm256_fmadd_ps(v, _mm256_set1_ps(-0.4767465F), temp);
+}
+
+static __m256 simd_smpte240m_yuv2b_ps(__m256 y, __m256 u, __m256 v UNUSED) noexcept {
+    return _mm256_fmadd_ps(u, _mm256_set1_ps(1.827F), y);
+}
+
+static __m256 simd_fcc_rgb2y_ps(__m256 r, __m256 g, __m256 b) noexcept {
+    __m256 temp = _mm256_mul_ps(r, _mm256_set1_ps(0.3F));
+    temp = _mm256_fmadd_ps(g, _mm256_set1_ps(0.59F), temp);
+    return _mm256_fmadd_ps(b, _mm256_set1_ps(0.11F), temp);
+}
+
+static __m256 simd_fcc_rgb2u_ps(__m256 r, __m256 g, __m256 b) noexcept {
+    __m256 temp = _mm256_mul_ps(r, _mm256_set1_ps(-0.1685393F));
+    temp = _mm256_fmadd_ps(g, _mm256_set1_ps(-0.3314607F), temp);
+    return _mm256_fmadd_ps(b, _mm256_set1_ps(0.5F), temp);
+}
+
+static __m256 simd_fcc_rgb2v_ps(__m256 r, __m256 g, __m256 b) noexcept {
+    __m256 temp = _mm256_mul_ps(r, _mm256_set1_ps(0.5F));
+    temp = _mm256_fmadd_ps(g, _mm256_set1_ps(-0.4214286F), temp);
+    return _mm256_fmadd_ps(b, _mm256_set1_ps(-0.0785714F), temp);
+}
+
+static __m256 simd_fcc_yuv2r_ps(__m256 y, __m256 u UNUSED, __m256 v) noexcept {
+    return _mm256_fmadd_ps(v, _mm256_set1_ps(1.4F), y);
+}
+
+static __m256 simd_fcc_yuv2g_ps(__m256 y, __m256 u, __m256 v) noexcept {
+    __m256 temp = _mm256_fmadd_ps(u, _mm256_set1_ps(-0.3318644F), y);
+    return _mm256_fmadd_ps(v, _mm256_set1_ps(-0.7118644F), temp);
+}
+
+static __m256 simd_fcc_yuv2b_ps(__m256 y, __m256 u, __m256 v UNUSED) noexcept {
+    return _mm256_fmadd_ps(u, _mm256_set1_ps(1.78F), y);
+}
+
+static void convert_shell_3x1_32(
+    const float* VS_RESTRICT srcp0, const float* VS_RESTRICT srcp1, const float* VS_RESTRICT srcp2,
+    float* VS_RESTRICT dstp, matrix_func matrix, ptrdiff_t stride, int src_w, int src_h
+) noexcept {
+    int tail = src_w % 8;
+    int mod8_w = src_w - tail;
+    
+    int32_t mask_arr[8] = {0};
+    for (int i = 0; i < tail; i++) mask_arr[i] = -1;
+    __m256i tail_mask = _mm256_loadu_si256((const __m256i*)mask_arr);
+    
+    for (int y = 0; y < src_h; y++) {
+        int x = 0;
+        for (; x < mod8_w; x += 8) {
+            __m256 pix0 = _mm256_load_ps(srcp0 + x);
+            __m256 pix1 = _mm256_load_ps(srcp1 + x);
+            __m256 pix2 = _mm256_load_ps(srcp2 + x);
+            __m256 res = matrix(pix0, pix1, pix2);
+            _mm256_stream_ps(dstp + x, res);
+        }
+        if (tail) {
+            __m256 pix0 = _mm256_maskload_ps(srcp0 + x, tail_mask);
+            __m256 pix1 = _mm256_maskload_ps(srcp1 + x, tail_mask);
+            __m256 pix2 = _mm256_maskload_ps(srcp2 + x, tail_mask);
+            __m256 res = matrix(pix0, pix1, pix2);
+            _mm256_stream_ps(dstp + x, res);
+        }
+        srcp0 += stride;
+        srcp1 += stride;
+        srcp2 += stride;
+        dstp += stride;
+    }
+    _mm_sfence();
+}
+
+static void convert_shell_3x3_32(
+    const float* VS_RESTRICT srcp0, const float* VS_RESTRICT srcp1, const float* VS_RESTRICT srcp2,
+    float* VS_RESTRICT dstp0, float* VS_RESTRICT dstp1, float* VS_RESTRICT dstp2,
+    matrix_func matrix0, matrix_func matrix1, matrix_func matrix2, ptrdiff_t stride, int src_w, int src_h
+) noexcept {
+    int tail = src_w % 8;
+    int mod8_w = src_w - tail;
+    
+    int32_t mask_arr[8] = {0};
+    for (int i = 0; i < tail; i++) mask_arr[i] = -1;
+    __m256i tail_mask = _mm256_loadu_si256((const __m256i*)mask_arr);
+    
+    for (int y = 0; y < src_h; y++) {
+        int x = 0;
+        for (; x < mod8_w; x += 8) {
+            __m256 pix0 = _mm256_load_ps(srcp0 + x);
+            __m256 pix1 = _mm256_load_ps(srcp1 + x);
+            __m256 pix2 = _mm256_load_ps(srcp2 + x);
+            __m256 res0 = matrix0(pix0, pix1, pix2);
+            __m256 res1 = matrix1(pix0, pix1, pix2);
+            __m256 res2 = matrix2(pix0, pix1, pix2);
+            _mm256_stream_ps(dstp0 + x, res0);
+            _mm256_stream_ps(dstp1 + x, res1);
+            _mm256_stream_ps(dstp2 + x, res2);
+        }
+        if (tail) {
+            __m256 pix0 = _mm256_maskload_ps(srcp0 + x, tail_mask);
+            __m256 pix1 = _mm256_maskload_ps(srcp1 + x, tail_mask);
+            __m256 pix2 = _mm256_maskload_ps(srcp2 + x, tail_mask);
+            __m256 res0 = matrix0(pix0, pix1, pix2);
+            __m256 res1 = matrix1(pix0, pix1, pix2);
+            __m256 res2 = matrix2(pix0, pix1, pix2);
+            _mm256_stream_ps(dstp0 + x, res0);
+            _mm256_stream_ps(dstp1 + x, res1);
+            _mm256_stream_ps(dstp2 + x, res2);
+        }
+        srcp0 += stride;
+        srcp1 += stride;
+        srcp2 += stride;
+        dstp0 += stride;
+        dstp1 += stride;
+        dstp2 += stride;
+    }
+    _mm_sfence();
+}
+
+static const VSFrame* VS_CC ConvertGetFrame_1x3_rgb(
+    int n, int activationReason, void* instanceData, void** frameData UNUSED,
+    VSFrameContext* frameCtx, VSCore* core, const VSAPI* vsapi
+) {
+    ConvertData* d = (ConvertData*)instanceData;
+    
+    if (activationReason == arInitial) {
+        vsapi->requestFrameFilter(n, d->node, frameCtx);
+    } else if (activationReason == arAllFramesReady) {
+        const VSFrame* src = vsapi->getFrameFilter(n, d->node, frameCtx);
+        
+        const int src_planes[] = {0, 0, 0};
+        const VSFrame* src_frames[] = {src, src, src};
+        VSFrame* dst = vsapi->newVideoFrame2(&d->vi.format, d->vi.width, d->vi.height, src_frames, src_planes, src, core);
+        
+        vsapi->freeFrame(src);
+        return dst;
+    }
+    return nullptr;
+}
+
+static const VSFrame* VS_CC ConvertGetFrame_1x3_yuv(
+    int n, int activationReason, void* instanceData, void** frameData UNUSED,
+    VSFrameContext* frameCtx, VSCore* core, const VSAPI* vsapi
+) {
+    ConvertData* d = (ConvertData*)instanceData;
+    
+    if (activationReason == arInitial) {
+        vsapi->requestFrameFilter(n, d->node, frameCtx);
+    } else if (activationReason == arAllFramesReady) {
+        const VSFrame* src = vsapi->getFrameFilter(n, d->node, frameCtx);
+        
+        const int src_planes[] = {0, 1, 2};
+        const VSFrame* src_frames[] = {src, nullptr, nullptr};
+        VSFrame* dst = vsapi->newVideoFrame2(&d->vi.format, d->vi.width, d->vi.height, src_frames, src_planes, src, core);
+        float* dstp1 = (float*)vsapi->getWritePtr(dst, 1);
+        float* dstp2 = (float*)vsapi->getWritePtr(dst, 2);
+        ptrdiff_t dst_stride = vsapi->getStride(dst, 1) / sizeof(float);
+        int dst_h = vsapi->getFrameHeight(dst, 1);
+        std::fill_n(dstp1, dst_stride * dst_h, 0.0F);
+        std::fill_n(dstp2, dst_stride * dst_h, 0.0F);
+        vsapi->freeFrame(src);
+        return dst;
+    }
+    return nullptr;
+}
+
+static const VSFrame* VS_CC ConvertGetFrame_3x1(
+    int n, int activationReason, void* instanceData, void** frameData UNUSED,
+    VSFrameContext* frameCtx, VSCore* core, const VSAPI* vsapi
+) {
+    ConvertData* d = (ConvertData*)instanceData;
+    
+    if (activationReason == arInitial) {
+        vsapi->requestFrameFilter(n, d->node, frameCtx);
+    } else if (activationReason == arAllFramesReady) {
+        matrix_func matrix = d->matrix0;
+        const VSFrame* src = vsapi->getFrameFilter(n, d->node, frameCtx);
+        
+        if (!matrix) {
+            const VSMap* props = vsapi->getFramePropertiesRO(src);
+            int err;
+            int coef = vsapi->mapGetIntSaturated(props, "_Matrix", 0, &err);
+            if (err) {
+                vsapi->setFilterError("Convert: the \"_Matrix\" frame property is missing, set \"matrix\" explicitly", frameCtx);
+                vsapi->freeFrame(src);
+                return nullptr;
+            }
+            switch (coef) {
+            case VSC_MATRIX_BT709:
+                matrix = simd_bt709_rgb2y_ps;
+                break;
+            case VSC_MATRIX_FCC:
+                matrix = simd_fcc_rgb2y_ps;
+                break;
+            case VSC_MATRIX_BT470_BG:
+            case VSC_MATRIX_ST170_M:
+                matrix = simd_bt601_rgb2y_ps;
+                break;
+            case VSC_MATRIX_ST240_M:
+                matrix = simd_smpte240m_rgb2y_ps;
+                break;
+            case VSC_MATRIX_BT2020_NCL:
+                matrix = simd_bt2020_rgb2y_ps;
+                break;
+            default:
+                vsapi->setFilterError("Convert: the \"_Matrix\" frame property has an unsupported value, set \"matrix\" explicitly", frameCtx);
+                vsapi->freeFrame(src);
+                return nullptr;
+            }
+        }
+        
+        VSFrame* dst = vsapi->newVideoFrame(&d->vi.format, d->vi.width, d->vi.height, src, core);
+        
+        const float* srcp0 = (const float*)vsapi->getReadPtr(src, 0);
+        const float* srcp1 = (const float*)vsapi->getReadPtr(src, 1);
+        const float* srcp2 = (const float*)vsapi->getReadPtr(src, 2);
+        ptrdiff_t src_stride = vsapi->getStride(src, 0) / sizeof(float);
+        float* dstp = (float*)vsapi->getWritePtr(dst, 0);
+        convert_shell_3x1_32(srcp0, srcp1, srcp2, dstp, matrix, src_stride, d->vi.width, d->vi.height);
+        
+        vsapi->freeFrame(src);
+        return dst;
+    }
+    return nullptr;
+}
+
+static const VSFrame* VS_CC ConvertGetFrame_3x3(
+    int n, int activationReason, void* instanceData, void** frameData UNUSED,
+    VSFrameContext* frameCtx, VSCore* core, const VSAPI* vsapi
+) {
+    ConvertData* d = (ConvertData*)instanceData;
+    
+    if (activationReason == arInitial) {
+        vsapi->requestFrameFilter(n, d->node, frameCtx);
+    } else if (activationReason == arAllFramesReady) {
+        matrix_func matrix0 = d->matrix0;
+        matrix_func matrix1 = d->matrix1;
+        matrix_func matrix2 = d->matrix2;
+        const VSFrame* src = vsapi->getFrameFilter(n, d->node, frameCtx);
+        
+        if (!matrix0 || !matrix1 || !matrix2) {
+            const VSVideoFormat* fi = vsapi->getVideoFrameFormat(src);
+            const VSMap* props = vsapi->getFramePropertiesRO(src);
+            int err;
+            int coef = vsapi->mapGetIntSaturated(props, "_Matrix", 0, &err);
+            if (err) {
+                vsapi->setFilterError("Convert: the \"_Matrix\" frame property is missing, set \"matrix\" explicitly", frameCtx);
+                vsapi->freeFrame(src);
+                return nullptr;
+            }
+            switch (coef) {
+            case VSC_MATRIX_BT709:
+                if (fi->colorFamily == cfRGB) {
+                    matrix0 = simd_bt709_rgb2y_ps;
+                    matrix1 = simd_bt709_rgb2u_ps;
+                    matrix2 = simd_bt709_rgb2v_ps;
+                } else {
+                    matrix0 = simd_bt709_yuv2r_ps;
+                    matrix1 = simd_bt709_yuv2g_ps;
+                    matrix2 = simd_bt709_yuv2b_ps;
+                }
+                break;
+            case VSC_MATRIX_FCC:
+                if (fi->colorFamily == cfRGB) {
+                    matrix0 = simd_fcc_rgb2y_ps;
+                    matrix1 = simd_fcc_rgb2u_ps;
+                    matrix2 = simd_fcc_rgb2v_ps;
+                } else {
+                    matrix0 = simd_fcc_yuv2r_ps;
+                    matrix1 = simd_fcc_yuv2g_ps;
+                    matrix2 = simd_fcc_yuv2b_ps;
+                }
+                break;
+            case VSC_MATRIX_BT470_BG:
+            case VSC_MATRIX_ST170_M:
+                if (fi->colorFamily == cfRGB) {
+                    matrix0 = simd_bt601_rgb2y_ps;
+                    matrix1 = simd_bt601_rgb2u_ps;
+                    matrix2 = simd_bt601_rgb2v_ps;
+                } else {
+                    matrix0 = simd_bt601_yuv2r_ps;
+                    matrix1 = simd_bt601_yuv2g_ps;
+                    matrix2 = simd_bt601_yuv2b_ps;
+                }
+                break;
+            case VSC_MATRIX_ST240_M:
+                if (fi->colorFamily == cfRGB) {
+                    matrix0 = simd_smpte240m_rgb2y_ps;
+                    matrix1 = simd_smpte240m_rgb2u_ps;
+                    matrix2 = simd_smpte240m_rgb2v_ps;
+                } else {
+                    matrix0 = simd_smpte240m_yuv2r_ps;
+                    matrix1 = simd_smpte240m_yuv2g_ps;
+                    matrix2 = simd_smpte240m_yuv2b_ps;
+                }
+                break;
+            case VSC_MATRIX_BT2020_NCL:
+                if (fi->colorFamily == cfRGB) {
+                    matrix0 = simd_bt2020_rgb2y_ps;
+                    matrix1 = simd_bt2020_rgb2u_ps;
+                    matrix2 = simd_bt2020_rgb2v_ps;
+                } else {
+                    matrix0 = simd_bt2020_yuv2r_ps;
+                    matrix1 = simd_bt2020_yuv2g_ps;
+                    matrix2 = simd_bt2020_yuv2b_ps;
+                }
+                break;
+            default:
+                vsapi->setFilterError("Convert: the \"_Matrix\" frame property has an unsupported value, set \"matrix\" explicitly", frameCtx);
+                vsapi->freeFrame(src);
+                return nullptr;
+            }
+        }
+        
+        VSFrame* dst = vsapi->newVideoFrame(&d->vi.format, d->vi.width, d->vi.height, src, core);
+        
+        const float* srcp0 = (const float*)vsapi->getReadPtr(src, 0);
+        const float* srcp1 = (const float*)vsapi->getReadPtr(src, 1);
+        const float* srcp2 = (const float*)vsapi->getReadPtr(src, 2);
+        ptrdiff_t src_stride = vsapi->getStride(src, 0) / sizeof(float);
+        float* dstp0 = (float*)vsapi->getWritePtr(dst, 0);
+        float* dstp1 = (float*)vsapi->getWritePtr(dst, 1);
+        float* dstp2 = (float*)vsapi->getWritePtr(dst, 2);
+        convert_shell_3x3_32(
+            srcp0, srcp1, srcp2, dstp0, dstp1, dstp2, matrix0, matrix1, matrix2,
+            src_stride, d->vi.width, d->vi.height
+        );
+        
+        vsapi->freeFrame(src);
+        return dst;
+    }
+    return nullptr;
+}
+
+static void VS_CC ConvertCreate(
+    const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
+) {
+    auto d = std::make_unique<ConvertData>(vsapi);
+    d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
+    d->vi = *vsapi->getVideoInfo(d->node);
+    
+    if (!is_correct_format_32(&d->vi)) {
+        vsapi->mapSetError(out, "Convert: only constant format 32bit float input supported");
+        return;
+    }
+    
+    int color_family = vsapi->mapGetIntSaturated(in, "color_family", 0, nullptr);
+    
+    if (color_family == d->vi.format.colorFamily) {
+        vsapi->mapSetNode(out, "clip", d->node, maReplace);
+        return;
+    }
+    
+    if ((d->vi.format.subSamplingW || d->vi.format.subSamplingH) && color_family != cfGray) {
+        vsapi->mapSetError(out, "Convert: chroma with subsampling is not yet supported");
+        return;
+    }
+    
+    VSFilterGetFrame GetFrame;
+    if (color_family == cfRGB) {
+        GetFrame = (d->vi.format.colorFamily == cfYUV) ? ConvertGetFrame_3x3 : ConvertGetFrame_1x3_rgb;
+        d->vi.format.colorFamily = cfRGB;
+        d->vi.format.subSamplingW = 0;
+        d->vi.format.subSamplingH = 0;
+        d->vi.format.numPlanes = 3;
+    } else if (color_family == cfYUV) {
+        GetFrame = (d->vi.format.colorFamily == cfRGB) ? ConvertGetFrame_3x3 : ConvertGetFrame_1x3_yuv;
+        d->vi.format.colorFamily = cfYUV;
+        d->vi.format.subSamplingW = 0;
+        d->vi.format.subSamplingH = 0;
+        d->vi.format.numPlanes = 3;
+    } else if (color_family == cfGray) {
+        GetFrame = (d->vi.format.colorFamily == cfRGB) ? ConvertGetFrame_3x1 : ConvertGetFrame_1x3_rgb;
+        d->vi.format.colorFamily = cfGray;
+        d->vi.format.subSamplingW = 0;
+        d->vi.format.subSamplingH = 0;
+        d->vi.format.numPlanes = 1;
+    } else {
+        vsapi->mapSetError(out, "Convert: invalid color family specified");
+        return;
+    }
+    
+    int err;
+    int coef = vsapi->mapGetIntSaturated(in, "matrix", 0, &err);
+    if (err) {
+        d->matrix0 = nullptr;
+        d->matrix1 = nullptr;
+        d->matrix2 = nullptr;
+    } else {
+        switch (coef) {
+        case VSC_MATRIX_BT709:
+            if (color_family != cfRGB) {
+                d->matrix0 = simd_bt709_rgb2y_ps;
+                d->matrix1 = simd_bt709_rgb2u_ps;
+                d->matrix2 = simd_bt709_rgb2v_ps;
+            } else {
+                d->matrix0 = simd_bt709_yuv2r_ps;
+                d->matrix1 = simd_bt709_yuv2g_ps;
+                d->matrix2 = simd_bt709_yuv2b_ps;
+            }
+            break;
+        case VSC_MATRIX_FCC:
+            if (color_family != cfRGB) {
+                d->matrix0 = simd_fcc_rgb2y_ps;
+                d->matrix1 = simd_fcc_rgb2u_ps;
+                d->matrix2 = simd_fcc_rgb2v_ps;
+            } else {
+                d->matrix0 = simd_fcc_yuv2r_ps;
+                d->matrix1 = simd_fcc_yuv2g_ps;
+                d->matrix2 = simd_fcc_yuv2b_ps;
+            }
+            break;
+        case VSC_MATRIX_BT470_BG:
+        case VSC_MATRIX_ST170_M:
+            if (color_family != cfRGB) {
+                d->matrix0 = simd_bt601_rgb2y_ps;
+                d->matrix1 = simd_bt601_rgb2u_ps;
+                d->matrix2 = simd_bt601_rgb2v_ps;
+            } else {
+                d->matrix0 = simd_bt601_yuv2r_ps;
+                d->matrix1 = simd_bt601_yuv2g_ps;
+                d->matrix2 = simd_bt601_yuv2b_ps;
+            }
+            break;
+        case VSC_MATRIX_ST240_M:
+            if (color_family != cfRGB) {
+                d->matrix0 = simd_smpte240m_rgb2y_ps;
+                d->matrix1 = simd_smpte240m_rgb2u_ps;
+                d->matrix2 = simd_smpte240m_rgb2v_ps;
+            } else {
+                d->matrix0 = simd_smpte240m_yuv2r_ps;
+                d->matrix1 = simd_smpte240m_yuv2g_ps;
+                d->matrix2 = simd_smpte240m_yuv2b_ps;
+            }
+            break;
+        case VSC_MATRIX_BT2020_NCL:
+            if (color_family != cfRGB) {
+                d->matrix0 = simd_bt2020_rgb2y_ps;
+                d->matrix1 = simd_bt2020_rgb2u_ps;
+                d->matrix2 = simd_bt2020_rgb2v_ps;
+            } else {
+                d->matrix0 = simd_bt2020_yuv2r_ps;
+                d->matrix1 = simd_bt2020_yuv2g_ps;
+                d->matrix2 = simd_bt2020_yuv2b_ps;
+            }
+            break;
+        default:
+            vsapi->mapSetError(out, "Convert: invalid matrix specified");
+            return;
+        }
+    }
+    
+    VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
+    vsapi->createVideoFilter(out, "Convert", &d->vi, GetFrame, FilterFree<ConvertData>, fmParallel, deps, 1, d.get(), core);
     d.release();
 }
 
@@ -3935,10 +4540,10 @@ static frame_stats mean_arithmetic_32(
     for (int i = 0; i < tail; i++) mask_arr[i] = -1;
     __m256i tail_mask = _mm256_loadu_si256((const __m256i*)mask_arr);
     
-    const __m256 vmin = _mm256_set1_ps(-FLT_MAX);
-    const __m256 vmax = _mm256_set1_ps(FLT_MAX);
-    __m256 accl = _mm256_set1_ps(FLT_MAX);
-    __m256 acch = _mm256_set1_ps(-FLT_MAX);
+    const __m256 vmin = _mm256_set1_ps(std::numeric_limits<float>::lowest());
+    const __m256 vmax = _mm256_set1_ps(std::numeric_limits<float>::max());
+    __m256 accl = _mm256_set1_ps(std::numeric_limits<float>::max());
+    __m256 acch = _mm256_set1_ps(std::numeric_limits<float>::lowest());
     __m256d acc = _mm256_setzero_pd();
     
     for (int y = 0; y < src_h; y++) {
@@ -4135,11 +4740,11 @@ static frame_stats mean_geometric_32(
     for (int i = 0; i < tail; i++) mask_arr[i] = -1;
     __m256i tail_mask = _mm256_loadu_si256((const __m256i*)mask_arr);
     
-    const __m256 vmin = _mm256_set1_ps(-FLT_MAX);
-    const __m256 vmax = _mm256_set1_ps(FLT_MAX);
+    const __m256 vmin = _mm256_set1_ps(std::numeric_limits<float>::lowest());
+    const __m256 vmax = _mm256_set1_ps(std::numeric_limits<float>::max());
     const __m256 vone = _mm256_set1_ps(1.0F);
-    __m256 accl = _mm256_set1_ps(FLT_MAX);
-    __m256 acch = _mm256_set1_ps(-FLT_MAX);
+    __m256 accl = _mm256_set1_ps(std::numeric_limits<float>::max());
+    __m256 acch = _mm256_set1_ps(std::numeric_limits<float>::lowest());
     __m256d acc = _mm256_setzero_pd();
     
     for (int y = 0; y < src_h; y++) {
@@ -4379,7 +4984,7 @@ static double ellipk(double x) noexcept {
     //     return std::numeric_limits<double>::infinity();
     // }
     // return std::numeric_limits<double>::quiet_NaN();
-    return DBL_MAX;
+    return std::numeric_limits<double>::max();
 }
 
 static frame_stats mean_arithmetic_geometric_8(
@@ -4389,7 +4994,7 @@ static frame_stats mean_arithmetic_geometric_8(
     frame_stats g = mean_geometric_8(srcp, src_w, src_h, stride);
     double agp = a.frame_mean + g.frame_mean;
     double agn = a.frame_mean - g.frame_mean;
-    double ag_mean = (std::numbers::pi / 4.0) * agp / ellipk((agn * agn) / std::max(agp * agp, 1e-16));
+    double ag_mean = (std::numbers::pi / 4.0) * agp / ellipk((agn * agn) / std::max(agp * agp, std::numeric_limits<double>::min()));
     return frame_stats(ag_mean, a.frame_min, a.frame_max);
 }
 
@@ -4400,7 +5005,7 @@ static frame_stats mean_arithmetic_geometric_16(
     frame_stats g = mean_geometric_16(srcp, src_w, src_h, stride);
     double agp = a.frame_mean + g.frame_mean;
     double agn = a.frame_mean - g.frame_mean;
-    double ag_mean = (std::numbers::pi / 4.0) * agp / ellipk((agn * agn) / std::max(agp * agp, 1e-16));
+    double ag_mean = (std::numbers::pi / 4.0) * agp / ellipk((agn * agn) / std::max(agp * agp, std::numeric_limits<double>::min()));
     return frame_stats(ag_mean, a.frame_min, a.frame_max);
 }
 
@@ -4411,7 +5016,7 @@ static frame_stats mean_arithmetic_geometric_32(
     frame_stats g = mean_geometric_32(srcp, src_w, src_h, stride);
     double agp = a.frame_mean + g.frame_mean;
     double agn = a.frame_mean - g.frame_mean;
-    double ag_mean = (std::numbers::pi / 4.0) * agp / ellipk((agn * agn) / std::max(agp * agp, 1e-16));
+    double ag_mean = (std::numbers::pi / 4.0) * agp / ellipk((agn * agn) / std::max(agp * agp, std::numeric_limits<double>::min()));
     return frame_stats(ag_mean, a.frame_min, a.frame_max);
 }
 
@@ -4552,11 +5157,11 @@ static frame_stats mean_harmonic_32(
     for (int i = 0; i < tail; i++) mask_arr[i] = -1;
     __m256i tail_mask = _mm256_loadu_si256((const __m256i*)mask_arr);
     
-    const __m256 vmin = _mm256_set1_ps(-FLT_MAX);
-    const __m256 vmax = _mm256_set1_ps(FLT_MAX);
-    const __m256 vlow = _mm256_set1_ps(1e-16F);
-    __m256 accl = _mm256_set1_ps(FLT_MAX);
-    __m256 acch = _mm256_set1_ps(-FLT_MAX);
+    const __m256 vmin = _mm256_set1_ps(std::numeric_limits<float>::lowest());
+    const __m256 vmax = _mm256_set1_ps(std::numeric_limits<float>::max());
+    const __m256 vlow = _mm256_set1_ps(std::numeric_limits<float>::epsilon());
+    __m256 accl = _mm256_set1_ps(std::numeric_limits<float>::max());
+    __m256 acch = _mm256_set1_ps(std::numeric_limits<float>::lowest());
     __m256d acc = _mm256_setzero_pd();
     
     for (int y = 0; y < src_h; y++) {
@@ -4819,10 +5424,10 @@ static frame_stats mean_root_square_32(
     for (int i = 0; i < tail; i++) mask_arr[i] = -1;
     __m256i tail_mask = _mm256_loadu_si256((const __m256i*)mask_arr);
     
-    const __m256 vmin = _mm256_set1_ps(-FLT_MAX);
-    const __m256 vmax = _mm256_set1_ps(FLT_MAX);
-    __m256 accl = _mm256_set1_ps(FLT_MAX);
-    __m256 acch = _mm256_set1_ps(-FLT_MAX);
+    const __m256 vmin = _mm256_set1_ps(std::numeric_limits<float>::lowest());
+    const __m256 vmax = _mm256_set1_ps(std::numeric_limits<float>::max());
+    __m256 accl = _mm256_set1_ps(std::numeric_limits<float>::max());
+    __m256 acch = _mm256_set1_ps(std::numeric_limits<float>::lowest());
     __m256d acc = _mm256_setzero_pd();
     
     for (int y = 0; y < src_h; y++) {
@@ -5002,10 +5607,10 @@ static frame_stats mean_root_cube_32(
     for (int i = 0; i < tail; i++) mask_arr[i] = -1;
     __m256i tail_mask = _mm256_loadu_si256((const __m256i*)mask_arr);
     
-    const __m256 vmin = _mm256_set1_ps(-FLT_MAX);
-    const __m256 vmax = _mm256_set1_ps(FLT_MAX);
-    __m256 accl = _mm256_set1_ps(FLT_MAX);
-    __m256 acch = _mm256_set1_ps(-FLT_MAX);
+    const __m256 vmin = _mm256_set1_ps(std::numeric_limits<float>::lowest());
+    const __m256 vmax = _mm256_set1_ps(std::numeric_limits<float>::max());
+    __m256 accl = _mm256_set1_ps(std::numeric_limits<float>::max());
+    __m256 acch = _mm256_set1_ps(std::numeric_limits<float>::lowest());
     __m256d acc = _mm256_setzero_pd();
     
     for (int y = 0; y < src_h; y++) {
@@ -5348,10 +5953,10 @@ static frame_stats mean_linear_interp_msad_32(
     __m256d sub_mask0 = _mm256_castsi256_pd(_mm256_cvtepi32_epi64(_mm256_extracti128_si256(tail_mask, 0)));
     __m256d sub_mask1 = _mm256_castsi256_pd(_mm256_cvtepi32_epi64(_mm256_extracti128_si256(tail_mask, 1)));
     
-    const __m256d vmax = _mm256_set1_pd(DBL_MAX);
+    const __m256d vmax = _mm256_set1_pd(std::numeric_limits<double>::max());
     const __m256d vdiv = _mm256_set1_pd(2.0);
     const __m256d vabs = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7FFFFFFFFFFFFFFF));
-    __m256d accl = _mm256_set1_pd(DBL_MAX);
+    __m256d accl = _mm256_set1_pd(std::numeric_limits<double>::max());
     __m256d acch = _mm256_setzero_pd();
     __m256d acc = _mm256_setzero_pd();
     
@@ -5595,12 +6200,12 @@ static frame_stats mean_stable_interp_msad_32(
     __m256d sub_mask0 = _mm256_castsi256_pd(_mm256_cvtepi32_epi64(_mm256_extracti128_si256(tail_mask, 0)));
     __m256d sub_mask1 = _mm256_castsi256_pd(_mm256_cvtepi32_epi64(_mm256_extracti128_si256(tail_mask, 1)));
     
-    const __m256d vmax = _mm256_set1_pd(DBL_MAX);
+    const __m256d vmax = _mm256_set1_pd(std::numeric_limits<double>::max());
     const __m256d vmul0 = _mm256_set1_pd(1.0 / 32.0);
     const __m256d vmul1 = _mm256_set1_pd(-4.0 / 32.0);
     const __m256d vmul2 = _mm256_set1_pd(19.0 / 32.0);
     const __m256d vabs = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7FFFFFFFFFFFFFFF));
-    __m256d accl = _mm256_set1_pd(DBL_MAX);
+    __m256d accl = _mm256_set1_pd(std::numeric_limits<double>::max());
     __m256d acch = _mm256_setzero_pd();
     __m256d acc = _mm256_setzero_pd();
     
@@ -5774,9 +6379,9 @@ static frame_stats mean_top_bottom_msad_32(
     __m256d sub_mask0 = _mm256_castsi256_pd(_mm256_cvtepi32_epi64(_mm256_extracti128_si256(tail_mask, 0)));
     __m256d sub_mask1 = _mm256_castsi256_pd(_mm256_cvtepi32_epi64(_mm256_extracti128_si256(tail_mask, 1)));
     
-    const __m256d vmax = _mm256_set1_pd(DBL_MAX);
+    const __m256d vmax = _mm256_set1_pd(std::numeric_limits<double>::max());
     const __m256d vabs = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7FFFFFFFFFFFFFFF));
-    __m256d accl = _mm256_set1_pd(DBL_MAX);
+    __m256d accl = _mm256_set1_pd(std::numeric_limits<double>::max());
     __m256d acch = _mm256_setzero_pd();
     __m256d acc = _mm256_setzero_pd();
     
@@ -5943,12 +6548,12 @@ static frame_stats mean_abs_diff_top_bottom_32(
     for (int i = 0; i < tail; i++) mask_arr[i] = -1;
     __m256i tail_mask = _mm256_loadu_si256((const __m256i*)mask_arr);
     
-    const __m256 vmin = _mm256_set1_ps(-FLT_MAX);
-    const __m256 vmax = _mm256_set1_ps(FLT_MAX);
-    __m256 accl0 = _mm256_set1_ps(FLT_MAX);
-    __m256 accl1 = _mm256_set1_ps(FLT_MAX);
-    __m256 acch0 = _mm256_set1_ps(-FLT_MAX);
-    __m256 acch1 = _mm256_set1_ps(-FLT_MAX);
+    const __m256 vmin = _mm256_set1_ps(std::numeric_limits<float>::lowest());
+    const __m256 vmax = _mm256_set1_ps(std::numeric_limits<float>::max());
+    __m256 accl0 = _mm256_set1_ps(std::numeric_limits<float>::max());
+    __m256 accl1 = _mm256_set1_ps(std::numeric_limits<float>::max());
+    __m256 acch0 = _mm256_set1_ps(std::numeric_limits<float>::lowest());
+    __m256 acch1 = _mm256_set1_ps(std::numeric_limits<float>::lowest());
     __m256d acc0 = _mm256_setzero_pd();
     __m256d acc1 = _mm256_setzero_pd();
     
@@ -6217,7 +6822,7 @@ static double metric_relative_error(
         srcp1 += stride;
     }
     
-    return std::sqrt(simd_sum_pd(acc0)) / std::max(std::sqrt(simd_sum_pd(acc1)), 1e-16);
+    return std::sqrt(simd_sum_pd(acc0)) / std::max(std::sqrt(simd_sum_pd(acc1)), std::numeric_limits<double>::min());
 }
 
 static double metric_rmse(
@@ -6315,7 +6920,7 @@ static double metric_psnr(
         srcp1 += stride;
     }
     
-    return -10.0 * std::log10(std::max(simd_sum_pd(acc) / ((double)src_w * (double)src_h), 1e-16));
+    return -10.0 * std::log10(std::max(simd_sum_pd(acc) / ((double)src_w * (double)src_h), std::numeric_limits<double>::min()));
 }
 
 static double metric_msad(
@@ -6421,7 +7026,7 @@ static double metric_pearson(
         srcp1 += stride;
     }
     
-    return simd_sum_pd(acc0) / std::max(std::sqrt(simd_sum_pd(acc1) * simd_sum_pd(acc2)), 1e-16);
+    return simd_sum_pd(acc0) / std::max(std::sqrt(simd_sum_pd(acc1) * simd_sum_pd(acc2)), std::numeric_limits<double>::min());
 }
 
 static inline double simd_mean_8x8_ps(
@@ -6732,7 +7337,11 @@ static void fix_border_x_8(
     }
     
     double divt = (double)acct / (double)(dst_h * target.size()) - shift;
-    double corr = ((double)accd / (double)(dst_h * donor.size()) - shift) / (divt == 0.0 ? 1e-16 : divt);
+    double corr = (double)accd / (double)(dst_h * donor.size()) - shift;
+    if (divt == 0.0) divt = std::numeric_limits<double>::min();
+    if (corr == 0.0) corr = std::numeric_limits<double>::min();
+    corr /= divt;
+    
     ptrd = (uint8_t*)dstp;
     
     if (clamp) {
@@ -6800,7 +7409,10 @@ static void fix_border_y_8(
     }
     
     double divt = (double)acct / (double)(dst_w * target.size()) - shift;
-    double corr = ((double)accd / (double)(dst_w * donor.size()) - shift) / (divt == 0.0 ? 1e-16 : divt);
+    double corr = (double)accd / (double)(dst_w * donor.size()) - shift;
+    if (divt == 0.0) divt = std::numeric_limits<double>::min();
+    if (corr == 0.0) corr = std::numeric_limits<double>::min();
+    corr /= divt;
     
     if (clamp) {
         accl = 0;
@@ -6868,7 +7480,11 @@ static void fix_border_x_16(
     }
     
     double divt = (double)acct / (double)(dst_h * target.size()) - shift;
-    double corr = ((double)accd / (double)(dst_h * donor.size()) - shift) / (divt == 0.0 ? 1e-16 : divt);
+    double corr = (double)accd / (double)(dst_h * donor.size()) - shift;
+    if (divt == 0.0) divt = std::numeric_limits<double>::min();
+    if (corr == 0.0) corr = std::numeric_limits<double>::min();
+    corr /= divt;
+    
     ptrd = (uint16_t*)dstp;
     
     if (clamp) {
@@ -6939,7 +7555,10 @@ static void fix_border_y_16(
     }
     
     double divt = (double)acct / (double)(dst_w * target.size()) - shift;
-    double corr = ((double)accd / (double)(dst_w * donor.size()) - shift) / (divt == 0.0 ? 1e-16 : divt);
+    double corr = (double)accd / (double)(dst_w * donor.size()) - shift;
+    if (divt == 0.0) divt = std::numeric_limits<double>::min();
+    if (corr == 0.0) corr = std::numeric_limits<double>::min();
+    corr /= divt;
     
     if (clamp) {
         accl = 0;
@@ -6987,8 +7606,8 @@ static void fix_border_x_32(
     float* ptrd = (float*)dstp;
     double acct = 0.0;
     double accd = 0.0;
-    float accl = FLT_MAX;
-    float acch = -FLT_MAX;
+    float accl = std::numeric_limits<float>::max();
+    float acch = std::numeric_limits<float>::lowest();
     float limit_mod = (float)limit / 255.0F;
     shift /= 255.0;
     
@@ -7005,8 +7624,12 @@ static void fix_border_x_32(
         ptrd += stride;
     }
     
-    double divt = acct / (double)(dst_h * target.size()) - shift;
-    double corr = (accd / (double)(dst_h * donor.size()) - shift) / (divt == 0.0 ? 1e-16 : divt);
+    double divt = (double)acct / (double)(dst_h * target.size()) - shift;
+    double corr = (double)accd / (double)(dst_h * donor.size()) - shift;
+    if (divt == 0.0) divt = std::numeric_limits<double>::min();
+    if (corr == 0.0) corr = std::numeric_limits<double>::min();
+    corr /= divt;
+    
     ptrd = (float*)dstp;
     
     if (clamp) {
@@ -7059,8 +7682,8 @@ static void fix_border_y_32(
     float* ptrd = (float*)dstp;
     double acct = 0.0;
     double accd = 0.0;
-    float accl = FLT_MAX;
-    float acch = -FLT_MAX;
+    float accl = std::numeric_limits<float>::max();
+    float acch = std::numeric_limits<float>::lowest();
     float limit_mod = (float)limit / 255.0F;
     shift /= 255.0;
     
@@ -7080,8 +7703,11 @@ static void fix_border_y_32(
         }
     }
     
-    double divt = acct / (double)(dst_w * target.size()) - shift;
-    double corr = (accd / (double)(dst_w * donor.size()) - shift) / (divt == 0.0 ? 1e-16 : divt);
+    double divt = (double)acct / (double)(dst_w * target.size()) - shift;
+    double corr = (double)accd / (double)(dst_w * donor.size()) - shift;
+    if (divt == 0.0) divt = std::numeric_limits<double>::min();
+    if (corr == 0.0) corr = std::numeric_limits<double>::min();
+    corr /= divt;
     
     if (clamp) {
         if (ctx) {
@@ -7170,9 +7796,9 @@ static void VS_CC FixBorderCreate(
         
         fix_border_func axis_x, axis_y;
         switch (vi->format.bytesPerSample) {
-            case 1: axis_x = fix_border_x_8; axis_y = fix_border_y_8; break;
-            case 2: axis_x = fix_border_x_16; axis_y = fix_border_y_16; break;
-            default: axis_x = fix_border_x_32; axis_y = fix_border_y_32; break;
+        case 1: axis_x = fix_border_x_8; axis_y = fix_border_y_8; break;
+        case 2: axis_x = fix_border_x_16; axis_y = fix_border_y_16; break;
+        default: axis_x = fix_border_x_32; axis_y = fix_border_y_32; break;
         }
         
         int size = vsapi->mapNumElements(in, "fix");
@@ -7342,7 +7968,8 @@ static void average_fields_top_8(
     double div = (double)src_w * (double)(src_h / 2);
     double mean0 = simd_sum_epu64(acc0) / div - shift;
     double mean1 = simd_sum_epu64(acc1) / div - shift;
-    if (mean1 == 0.0) mean1 = 1e-16;
+    if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
+    if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
     
     __m256d coef = _mm256_set1_pd(mean0 / mean1);
     __m256d vshift = _mm256_set1_pd(shift);
@@ -7424,7 +8051,8 @@ static void average_fields_bottom_8(
     double div = (double)src_w * (double)(src_h / 2);
     double mean0 = simd_sum_epu64(acc0) / div - shift;
     double mean1 = simd_sum_epu64(acc1) / div - shift;
-    if (mean0 == 0.0) mean0 = 1e-16;
+    if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
+    if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
     
     __m256d coef = _mm256_set1_pd(mean1 / mean0);
     __m256d vshift = _mm256_set1_pd(shift);
@@ -7508,8 +8136,8 @@ static void average_fields_both_8(
     double mean0 = simd_sum_epu64(acc0) / div - shift;
     double mean1 = simd_sum_epu64(acc1) / div - shift;
     double coef = mean0 * (1.0 - weight) + mean1 * weight;
-    if (mean0 == 0.0) mean0 = 1e-16;
-    if (mean1 == 0.0) mean1 = 1e-16;
+    if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
+    if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
     
     __m256d coef0 = _mm256_set1_pd(coef / mean0);
     __m256d coef1 = _mm256_set1_pd(coef / mean1);
@@ -7628,7 +8256,8 @@ static void average_fields_top_16(
     double div = (double)src_w * (double)(src_h / 2);
     double mean0 = simd_sum_epu64(acc0) / div - shift;
     double mean1 = simd_sum_epu64(acc1) / div - shift;
-    if (mean1 == 0.0) mean1 = 1e-16;
+    if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
+    if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
     
     __m256d coef = _mm256_set1_pd(mean0 / mean1);
     __m256d vshift = _mm256_set1_pd(shift);
@@ -7706,7 +8335,8 @@ static void average_fields_bottom_16(
     double div = (double)src_w * (double)(src_h / 2);
     double mean0 = simd_sum_epu64(acc0) / div - shift;
     double mean1 = simd_sum_epu64(acc1) / div - shift;
-    if (mean0 == 0.0) mean0 = 1e-16;
+    if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
+    if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
     
     __m256d coef = _mm256_set1_pd(mean1 / mean0);
     __m256d vshift = _mm256_set1_pd(shift);
@@ -7785,8 +8415,8 @@ static void average_fields_both_16(
     double mean0 = simd_sum_epu64(acc0) / div - shift;
     double mean1 = simd_sum_epu64(acc1) / div - shift;
     double coef = mean0 * (1.0 - weight) + mean1 * weight;
-    if (mean0 == 0.0) mean0 = 1e-16;
-    if (mean1 == 0.0) mean1 = 1e-16;
+    if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
+    if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
     
     __m256d coef0 = _mm256_set1_pd(coef / mean0);
     __m256d coef1 = _mm256_set1_pd(coef / mean1);
@@ -7873,7 +8503,8 @@ static void average_fields_top_32(
     double div = (double)src_w * (double)(src_h / 2);
     double mean0 = simd_sum_pd(acc0) / div - shift;
     double mean1 = simd_sum_pd(acc1) / div - shift;
-    if (mean1 == 0.0) mean1 = 1e-16;
+    if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
+    if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
     
     __m256d coef = _mm256_set1_pd(mean0 / mean1);
     __m256d vshift = _mm256_set1_pd(shift);
@@ -7948,7 +8579,8 @@ static void average_fields_bottom_32(
     double div = (double)src_w * (double)(src_h / 2);
     double mean0 = simd_sum_pd(acc0) / div - shift;
     double mean1 = simd_sum_pd(acc1) / div - shift;
-    if (mean0 == 0.0) mean0 = 1e-16;
+    if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
+    if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
     
     __m256d coef = _mm256_set1_pd(mean1 / mean0);
     __m256d vshift = _mm256_set1_pd(shift);
@@ -8024,8 +8656,8 @@ static void average_fields_both_32(
     double mean0 = simd_sum_pd(acc0) / div - shift;
     double mean1 = simd_sum_pd(acc1) / div - shift;
     double coef = mean0 * (1.0 - weight) + mean1 * weight;
-    if (mean0 == 0.0) mean0 = 1e-16;
-    if (mean1 == 0.0) mean1 = 1e-16;
+    if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
+    if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
     
     __m256d coef0 = _mm256_set1_pd(coef / mean0);
     __m256d coef1 = _mm256_set1_pd(coef / mean1);
@@ -8126,21 +8758,21 @@ static void VS_CC AverageFieldsCreate(
     }
     if (d->weight == 0.0) {
         switch (d->vi->format.bytesPerSample) {
-            case 1: d->average_fields = average_fields_top_8; break;
-            case 2: d->average_fields = average_fields_top_16; break;
-            default: d->average_fields = average_fields_top_32; break;
+        case 1: d->average_fields = average_fields_top_8; break;
+        case 2: d->average_fields = average_fields_top_16; break;
+        default: d->average_fields = average_fields_top_32; break;
         }
     } else if (d->weight == 1.0) {
         switch (d->vi->format.bytesPerSample) {
-            case 1: d->average_fields = average_fields_bottom_8; break;
-            case 2: d->average_fields = average_fields_bottom_16; break;
-            default: d->average_fields = average_fields_bottom_32; break;
+        case 1: d->average_fields = average_fields_bottom_8; break;
+        case 2: d->average_fields = average_fields_bottom_16; break;
+        default: d->average_fields = average_fields_bottom_32; break;
         }
     } else {
         switch (d->vi->format.bytesPerSample) {
-            case 1: d->average_fields = average_fields_both_8; break;
-            case 2: d->average_fields = average_fields_both_16; break;
-            default: d->average_fields = average_fields_both_32; break;
+        case 1: d->average_fields = average_fields_both_8; break;
+        case 2: d->average_fields = average_fields_both_16; break;
+        default: d->average_fields = average_fields_both_32; break;
         }
     }
     
@@ -14418,7 +15050,7 @@ static inline __m256i simd_reshuffle_epi16(__m256i a, __m256i idx) noexcept {
 
 static inline __m256 simd_reshuffle_ps(__m256 a, __m256i idx) noexcept {
     __m256 mask = _mm256_castsi256_ps(_mm256_cmpgt_epi32(_mm256_setzero_si256(), idx));
-    return _mm256_blendv_ps(_mm256_permutevar8x32_ps(a, idx), _mm256_set1_ps(-FLT_MAX), mask);
+    return _mm256_blendv_ps(_mm256_permutevar8x32_ps(a, idx), _mm256_set1_ps(std::numeric_limits<float>::lowest()), mask);
 }
 
 static void median_blur_radius1_8(
@@ -19917,24 +20549,24 @@ static void VS_CC MedianBlurCreate(
     
     if (d->vi->format.bytesPerSample == 1) {
         switch (d->radius) {
-            case 1: d->median_blur = median_blur_radius1_8; break;
-            case 2: d->median_blur = median_blur_radius2_8; break;
-            case 3: d->median_blur = median_blur_radius3_8; break;
-            default: d->median_blur = median_blur_radiusx_8; break;
+        case 1: d->median_blur = median_blur_radius1_8; break;
+        case 2: d->median_blur = median_blur_radius2_8; break;
+        case 3: d->median_blur = median_blur_radius3_8; break;
+        default: d->median_blur = median_blur_radiusx_8; break;
         }
     } else if (d->vi->format.bytesPerSample == 2) {
         switch (d->radius) {
-            case 1: d->median_blur = median_blur_radius1_16; break;
-            case 2: d->median_blur = median_blur_radius2_16; break;
-            case 3: d->median_blur = median_blur_radius3_16; break;
-            default: d->median_blur = median_blur_radiusx_16; break;
+        case 1: d->median_blur = median_blur_radius1_16; break;
+        case 2: d->median_blur = median_blur_radius2_16; break;
+        case 3: d->median_blur = median_blur_radius3_16; break;
+        default: d->median_blur = median_blur_radiusx_16; break;
         }
     } else {
         switch (d->radius) {
-            case 1: d->median_blur = median_blur_radius1_32; break;
-            case 2: d->median_blur = median_blur_radius2_32; break;
-            case 3: d->median_blur = median_blur_radius3_32; break;
-            default: d->median_blur = median_blur_radiusx_32; break;
+        case 1: d->median_blur = median_blur_radius1_32; break;
+        case 2: d->median_blur = median_blur_radius2_32; break;
+        case 3: d->median_blur = median_blur_radius3_32; break;
+        default: d->median_blur = median_blur_radiusx_32; break;
         }
     }
     
@@ -22045,7 +22677,7 @@ static void remove_grain_mode25_32(
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
     __m256 zero = _mm256_setzero_ps();
-    __m256 vmax = _mm256_set1_ps(FLT_MAX);
+    __m256 vmax = _mm256_set1_ps(std::numeric_limits<float>::max());
     __m256 vdiv = _mm256_set1_ps(2.0F);
     __m256 pix0_0 = _mm256_loadu_ps(ptrs - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs - stride + x);
@@ -23092,108 +23724,108 @@ static void VS_CC RemoveGrainCreate(
         }
         if (d->vi->format.bytesPerSample == 1) {
             switch (mode[i]) {
-                case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
-                case 1: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode01_8; break;
-                case 2: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode02_8; break;
-                case 3: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode03_8; break;
-                case 4: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode04_8; break;
-                case 5: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode05_8; break;
-                case 6: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode06_8; break;
-                case 7: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode07_8; break;
-                case 8: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode08_8; break;
-                case 9: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode09_8; break;
-                case 10: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode10_8; break;
-                case 11: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode11_8; break;
-                case 12: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode12_8; break;
-                case 13: d->shell[i] = remove_grain_even_8; d->mode[i] = remove_grain_mode13_8; break;
-                case 14: d->shell[i] = remove_grain_odd_8; d->mode[i] = remove_grain_mode13_8; break;
-                case 15: d->shell[i] = remove_grain_even_8; d->mode[i] = remove_grain_mode15_8; break;
-                case 16: d->shell[i] = remove_grain_odd_8; d->mode[i] = remove_grain_mode15_8; break;
-                case 17: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode17_8; break;
-                case 18: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode18_8; break;
-                case 19: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode19_8; break;
-                case 20: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode20_8; break;
-                case 21: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode21_8; break;
-                case 22: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode22_8; break;
-                case 23: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode23_8; break;
-                case 24: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode24_8; break;
-                case 25: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode25_8; break;
-                case 26: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode26_8; break;
-                case 27: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode27_8; break;
-                case 28: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode28_8; break;
-                case 29: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode29_8; break;
-                case 30: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode30_8; break;
-                default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
+            case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
+            case 1: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode01_8; break;
+            case 2: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode02_8; break;
+            case 3: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode03_8; break;
+            case 4: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode04_8; break;
+            case 5: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode05_8; break;
+            case 6: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode06_8; break;
+            case 7: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode07_8; break;
+            case 8: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode08_8; break;
+            case 9: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode09_8; break;
+            case 10: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode10_8; break;
+            case 11: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode11_8; break;
+            case 12: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode12_8; break;
+            case 13: d->shell[i] = remove_grain_even_8; d->mode[i] = remove_grain_mode13_8; break;
+            case 14: d->shell[i] = remove_grain_odd_8; d->mode[i] = remove_grain_mode13_8; break;
+            case 15: d->shell[i] = remove_grain_even_8; d->mode[i] = remove_grain_mode15_8; break;
+            case 16: d->shell[i] = remove_grain_odd_8; d->mode[i] = remove_grain_mode15_8; break;
+            case 17: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode17_8; break;
+            case 18: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode18_8; break;
+            case 19: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode19_8; break;
+            case 20: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode20_8; break;
+            case 21: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode21_8; break;
+            case 22: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode22_8; break;
+            case 23: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode23_8; break;
+            case 24: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode24_8; break;
+            case 25: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode25_8; break;
+            case 26: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode26_8; break;
+            case 27: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode27_8; break;
+            case 28: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode28_8; break;
+            case 29: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode29_8; break;
+            case 30: d->shell[i] = remove_grain_std_8; d->mode[i] = remove_grain_mode30_8; break;
+            default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
             }
         } else if (d->vi->format.bytesPerSample == 2) {
             switch (mode[i]) {
-                case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
-                case 1: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode01_16; break;
-                case 2: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode02_16; break;
-                case 3: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode03_16; break;
-                case 4: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode04_16; break;
-                case 5: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode05_16; break;
-                case 6: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode06_16; break;
-                case 7: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode07_16; break;
-                case 8: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode08_16; break;
-                case 9: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode09_16; break;
-                case 10: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode10_16; break;
-                case 11: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode11_16; break;
-                case 12: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode12_16; break;
-                case 13: d->shell[i] = remove_grain_even_16; d->mode[i] = remove_grain_mode13_16; break;
-                case 14: d->shell[i] = remove_grain_odd_16; d->mode[i] = remove_grain_mode13_16; break;
-                case 15: d->shell[i] = remove_grain_even_16; d->mode[i] = remove_grain_mode15_16; break;
-                case 16: d->shell[i] = remove_grain_odd_16; d->mode[i] = remove_grain_mode15_16; break;
-                case 17: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode17_16; break;
-                case 18: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode18_16; break;
-                case 19: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode19_16; break;
-                case 20: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode20_16; break;
-                case 21: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode21_16; break;
-                case 22: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode22_16; break;
-                case 23: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode23_16; break;
-                case 24: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode24_16; break;
-                case 25: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode25_16; break;
-                case 26: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode26_16; break;
-                case 27: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode27_16; break;
-                case 28: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode28_16; break;
-                case 29: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode29_16; break;
-                case 30: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode30_16; break;
-                default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
+            case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
+            case 1: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode01_16; break;
+            case 2: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode02_16; break;
+            case 3: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode03_16; break;
+            case 4: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode04_16; break;
+            case 5: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode05_16; break;
+            case 6: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode06_16; break;
+            case 7: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode07_16; break;
+            case 8: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode08_16; break;
+            case 9: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode09_16; break;
+            case 10: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode10_16; break;
+            case 11: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode11_16; break;
+            case 12: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode12_16; break;
+            case 13: d->shell[i] = remove_grain_even_16; d->mode[i] = remove_grain_mode13_16; break;
+            case 14: d->shell[i] = remove_grain_odd_16; d->mode[i] = remove_grain_mode13_16; break;
+            case 15: d->shell[i] = remove_grain_even_16; d->mode[i] = remove_grain_mode15_16; break;
+            case 16: d->shell[i] = remove_grain_odd_16; d->mode[i] = remove_grain_mode15_16; break;
+            case 17: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode17_16; break;
+            case 18: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode18_16; break;
+            case 19: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode19_16; break;
+            case 20: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode20_16; break;
+            case 21: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode21_16; break;
+            case 22: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode22_16; break;
+            case 23: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode23_16; break;
+            case 24: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode24_16; break;
+            case 25: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode25_16; break;
+            case 26: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode26_16; break;
+            case 27: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode27_16; break;
+            case 28: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode28_16; break;
+            case 29: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode29_16; break;
+            case 30: d->shell[i] = remove_grain_std_16; d->mode[i] = remove_grain_mode30_16; break;
+            default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
             }
         } else {
             switch (mode[i]) {
-                case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
-                case 1: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode01_32; break;
-                case 2: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode02_32; break;
-                case 3: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode03_32; break;
-                case 4: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode04_32; break;
-                case 5: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode05_32; break;
-                case 6: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode06_32; break;
-                case 7: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode07_32; break;
-                case 8: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode08_32; break;
-                case 9: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode09_32; break;
-                case 10: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode10_32; break;
-                case 11: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode11_32; break;
-                case 12: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode11_32; break;
-                case 13: d->shell[i] = remove_grain_even_32; d->mode[i] = remove_grain_mode13_32; break;
-                case 14: d->shell[i] = remove_grain_odd_32; d->mode[i] = remove_grain_mode13_32; break;
-                case 15: d->shell[i] = remove_grain_even_32; d->mode[i] = remove_grain_mode15_32; break;
-                case 16: d->shell[i] = remove_grain_odd_32; d->mode[i] = remove_grain_mode15_32; break;
-                case 17: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode17_32; break;
-                case 18: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode18_32; break;
-                case 19: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode19_32; break;
-                case 20: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode20_32; break;
-                case 21: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode22_32; break;
-                case 22: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode22_32; break;
-                case 23: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode23_32; break;
-                case 24: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode24_32; break;
-                case 25: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode25_32; break;
-                case 26: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode26_32; break;
-                case 27: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode27_32; break;
-                case 28: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode28_32; break;
-                case 29: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode29_32; break;
-                case 30: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode30_32; break;
-                default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
+            case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
+            case 1: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode01_32; break;
+            case 2: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode02_32; break;
+            case 3: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode03_32; break;
+            case 4: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode04_32; break;
+            case 5: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode05_32; break;
+            case 6: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode06_32; break;
+            case 7: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode07_32; break;
+            case 8: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode08_32; break;
+            case 9: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode09_32; break;
+            case 10: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode10_32; break;
+            case 11: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode11_32; break;
+            case 12: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode11_32; break;
+            case 13: d->shell[i] = remove_grain_even_32; d->mode[i] = remove_grain_mode13_32; break;
+            case 14: d->shell[i] = remove_grain_odd_32; d->mode[i] = remove_grain_mode13_32; break;
+            case 15: d->shell[i] = remove_grain_even_32; d->mode[i] = remove_grain_mode15_32; break;
+            case 16: d->shell[i] = remove_grain_odd_32; d->mode[i] = remove_grain_mode15_32; break;
+            case 17: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode17_32; break;
+            case 18: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode18_32; break;
+            case 19: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode19_32; break;
+            case 20: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode20_32; break;
+            case 21: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode22_32; break;
+            case 22: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode22_32; break;
+            case 23: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode23_32; break;
+            case 24: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode24_32; break;
+            case 25: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode25_32; break;
+            case 26: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode26_32; break;
+            case 27: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode27_32; break;
+            case 28: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode28_32; break;
+            case 29: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode29_32; break;
+            case 30: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode30_32; break;
+            default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
             }
         }
     }
@@ -26175,102 +26807,102 @@ static void VS_CC RepairCreate(
         }
         if (d->vi->format.bytesPerSample == 1) {
             switch (mode[i]) {
-                case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
-                case 1: d->shell[i] = repair_std_8; d->mode[i] = repair_mode01_8; break;
-                case 2: d->shell[i] = repair_std_8; d->mode[i] = repair_mode02_8; break;
-                case 3: d->shell[i] = repair_std_8; d->mode[i] = repair_mode03_8; break;
-                case 4: d->shell[i] = repair_std_8; d->mode[i] = repair_mode04_8; break;
-                case 5: d->shell[i] = repair_std_8; d->mode[i] = repair_mode05_8; break;
-                case 6: d->shell[i] = repair_std_8; d->mode[i] = repair_mode06_8; break;
-                case 7: d->shell[i] = repair_std_8; d->mode[i] = repair_mode07_8; break;
-                case 8: d->shell[i] = repair_std_8; d->mode[i] = repair_mode08_8; break;
-                case 9: d->shell[i] = repair_std_8; d->mode[i] = repair_mode09_8; break;
-                case 10: d->shell[i] = repair_std_8; d->mode[i] = repair_mode10_8; break;
-                case 11: d->shell[i] = repair_std_8; d->mode[i] = repair_mode01_8; break;
-                case 12: d->shell[i] = repair_std_8; d->mode[i] = repair_mode12_8; break;
-                case 13: d->shell[i] = repair_std_8; d->mode[i] = repair_mode13_8; break;
-                case 14: d->shell[i] = repair_std_8; d->mode[i] = repair_mode14_8; break;
-                case 15: d->shell[i] = repair_std_8; d->mode[i] = repair_mode15_8; break;
-                case 16: d->shell[i] = repair_std_8; d->mode[i] = repair_mode16_8; break;
-                case 17: d->shell[i] = repair_std_8; d->mode[i] = repair_mode17_8; break;
-                case 18: d->shell[i] = repair_std_8; d->mode[i] = repair_mode18_8; break;
-                case 19: d->shell[i] = repair_std_8; d->mode[i] = repair_mode19_8; break;
-                case 20: d->shell[i] = repair_std_8; d->mode[i] = repair_mode20_8; break;
-                case 21: d->shell[i] = repair_std_8; d->mode[i] = repair_mode21_8; break;
-                case 22: d->shell[i] = repair_std_8; d->mode[i] = repair_mode22_8; break;
-                case 23: d->shell[i] = repair_std_8; d->mode[i] = repair_mode23_8; break;
-                case 24: d->shell[i] = repair_std_8; d->mode[i] = repair_mode24_8; break;
-                case 25: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
-                case 26: d->shell[i] = repair_std_8; d->mode[i] = repair_mode26_8; break;
-                case 27: d->shell[i] = repair_std_8; d->mode[i] = repair_mode27_8; break;
-                case 28: d->shell[i] = repair_std_8; d->mode[i] = repair_mode28_8; break;
-                default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
+            case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
+            case 1: d->shell[i] = repair_std_8; d->mode[i] = repair_mode01_8; break;
+            case 2: d->shell[i] = repair_std_8; d->mode[i] = repair_mode02_8; break;
+            case 3: d->shell[i] = repair_std_8; d->mode[i] = repair_mode03_8; break;
+            case 4: d->shell[i] = repair_std_8; d->mode[i] = repair_mode04_8; break;
+            case 5: d->shell[i] = repair_std_8; d->mode[i] = repair_mode05_8; break;
+            case 6: d->shell[i] = repair_std_8; d->mode[i] = repair_mode06_8; break;
+            case 7: d->shell[i] = repair_std_8; d->mode[i] = repair_mode07_8; break;
+            case 8: d->shell[i] = repair_std_8; d->mode[i] = repair_mode08_8; break;
+            case 9: d->shell[i] = repair_std_8; d->mode[i] = repair_mode09_8; break;
+            case 10: d->shell[i] = repair_std_8; d->mode[i] = repair_mode10_8; break;
+            case 11: d->shell[i] = repair_std_8; d->mode[i] = repair_mode01_8; break;
+            case 12: d->shell[i] = repair_std_8; d->mode[i] = repair_mode12_8; break;
+            case 13: d->shell[i] = repair_std_8; d->mode[i] = repair_mode13_8; break;
+            case 14: d->shell[i] = repair_std_8; d->mode[i] = repair_mode14_8; break;
+            case 15: d->shell[i] = repair_std_8; d->mode[i] = repair_mode15_8; break;
+            case 16: d->shell[i] = repair_std_8; d->mode[i] = repair_mode16_8; break;
+            case 17: d->shell[i] = repair_std_8; d->mode[i] = repair_mode17_8; break;
+            case 18: d->shell[i] = repair_std_8; d->mode[i] = repair_mode18_8; break;
+            case 19: d->shell[i] = repair_std_8; d->mode[i] = repair_mode19_8; break;
+            case 20: d->shell[i] = repair_std_8; d->mode[i] = repair_mode20_8; break;
+            case 21: d->shell[i] = repair_std_8; d->mode[i] = repair_mode21_8; break;
+            case 22: d->shell[i] = repair_std_8; d->mode[i] = repair_mode22_8; break;
+            case 23: d->shell[i] = repair_std_8; d->mode[i] = repair_mode23_8; break;
+            case 24: d->shell[i] = repair_std_8; d->mode[i] = repair_mode24_8; break;
+            case 25: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
+            case 26: d->shell[i] = repair_std_8; d->mode[i] = repair_mode26_8; break;
+            case 27: d->shell[i] = repair_std_8; d->mode[i] = repair_mode27_8; break;
+            case 28: d->shell[i] = repair_std_8; d->mode[i] = repair_mode28_8; break;
+            default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
             }
         } else if (d->vi->format.bytesPerSample == 2) {
             switch (mode[i]) {
-                case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
-                case 1: d->shell[i] = repair_std_16; d->mode[i] = repair_mode01_16; break;
-                case 2: d->shell[i] = repair_std_16; d->mode[i] = repair_mode02_16; break;
-                case 3: d->shell[i] = repair_std_16; d->mode[i] = repair_mode03_16; break;
-                case 4: d->shell[i] = repair_std_16; d->mode[i] = repair_mode04_16; break;
-                case 5: d->shell[i] = repair_std_16; d->mode[i] = repair_mode05_16; break;
-                case 6: d->shell[i] = repair_std_16; d->mode[i] = repair_mode06_16; break;
-                case 7: d->shell[i] = repair_std_16; d->mode[i] = repair_mode07_16; break;
-                case 8: d->shell[i] = repair_std_16; d->mode[i] = repair_mode08_16; break;
-                case 9: d->shell[i] = repair_std_16; d->mode[i] = repair_mode09_16; break;
-                case 10: d->shell[i] = repair_std_16; d->mode[i] = repair_mode10_16; break;
-                case 11: d->shell[i] = repair_std_16; d->mode[i] = repair_mode01_16; break;
-                case 12: d->shell[i] = repair_std_16; d->mode[i] = repair_mode12_16; break;
-                case 13: d->shell[i] = repair_std_16; d->mode[i] = repair_mode13_16; break;
-                case 14: d->shell[i] = repair_std_16; d->mode[i] = repair_mode14_16; break;
-                case 15: d->shell[i] = repair_std_16; d->mode[i] = repair_mode15_16; break;
-                case 16: d->shell[i] = repair_std_16; d->mode[i] = repair_mode16_16; break;
-                case 17: d->shell[i] = repair_std_16; d->mode[i] = repair_mode17_16; break;
-                case 18: d->shell[i] = repair_std_16; d->mode[i] = repair_mode18_16; break;
-                case 19: d->shell[i] = repair_std_16; d->mode[i] = repair_mode19_16; break;
-                case 20: d->shell[i] = repair_std_16; d->mode[i] = repair_mode20_16; break;
-                case 21: d->shell[i] = repair_std_16; d->mode[i] = repair_mode21_16; break;
-                case 22: d->shell[i] = repair_std_16; d->mode[i] = repair_mode22_16; break;
-                case 23: d->shell[i] = repair_std_16; d->mode[i] = repair_mode23_16; break;
-                case 24: d->shell[i] = repair_std_16; d->mode[i] = repair_mode24_16; break;
-                case 25: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
-                case 26: d->shell[i] = repair_std_16; d->mode[i] = repair_mode26_16; break;
-                case 27: d->shell[i] = repair_std_16; d->mode[i] = repair_mode27_16; break;
-                case 28: d->shell[i] = repair_std_16; d->mode[i] = repair_mode28_16; break;
-                default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
+            case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
+            case 1: d->shell[i] = repair_std_16; d->mode[i] = repair_mode01_16; break;
+            case 2: d->shell[i] = repair_std_16; d->mode[i] = repair_mode02_16; break;
+            case 3: d->shell[i] = repair_std_16; d->mode[i] = repair_mode03_16; break;
+            case 4: d->shell[i] = repair_std_16; d->mode[i] = repair_mode04_16; break;
+            case 5: d->shell[i] = repair_std_16; d->mode[i] = repair_mode05_16; break;
+            case 6: d->shell[i] = repair_std_16; d->mode[i] = repair_mode06_16; break;
+            case 7: d->shell[i] = repair_std_16; d->mode[i] = repair_mode07_16; break;
+            case 8: d->shell[i] = repair_std_16; d->mode[i] = repair_mode08_16; break;
+            case 9: d->shell[i] = repair_std_16; d->mode[i] = repair_mode09_16; break;
+            case 10: d->shell[i] = repair_std_16; d->mode[i] = repair_mode10_16; break;
+            case 11: d->shell[i] = repair_std_16; d->mode[i] = repair_mode01_16; break;
+            case 12: d->shell[i] = repair_std_16; d->mode[i] = repair_mode12_16; break;
+            case 13: d->shell[i] = repair_std_16; d->mode[i] = repair_mode13_16; break;
+            case 14: d->shell[i] = repair_std_16; d->mode[i] = repair_mode14_16; break;
+            case 15: d->shell[i] = repair_std_16; d->mode[i] = repair_mode15_16; break;
+            case 16: d->shell[i] = repair_std_16; d->mode[i] = repair_mode16_16; break;
+            case 17: d->shell[i] = repair_std_16; d->mode[i] = repair_mode17_16; break;
+            case 18: d->shell[i] = repair_std_16; d->mode[i] = repair_mode18_16; break;
+            case 19: d->shell[i] = repair_std_16; d->mode[i] = repair_mode19_16; break;
+            case 20: d->shell[i] = repair_std_16; d->mode[i] = repair_mode20_16; break;
+            case 21: d->shell[i] = repair_std_16; d->mode[i] = repair_mode21_16; break;
+            case 22: d->shell[i] = repair_std_16; d->mode[i] = repair_mode22_16; break;
+            case 23: d->shell[i] = repair_std_16; d->mode[i] = repair_mode23_16; break;
+            case 24: d->shell[i] = repair_std_16; d->mode[i] = repair_mode24_16; break;
+            case 25: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
+            case 26: d->shell[i] = repair_std_16; d->mode[i] = repair_mode26_16; break;
+            case 27: d->shell[i] = repair_std_16; d->mode[i] = repair_mode27_16; break;
+            case 28: d->shell[i] = repair_std_16; d->mode[i] = repair_mode28_16; break;
+            default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
             }
         } else {
             switch (mode[i]) {
-                case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
-                case 1: d->shell[i] = repair_std_32; d->mode[i] = repair_mode01_32; break;
-                case 2: d->shell[i] = repair_std_32; d->mode[i] = repair_mode02_32; break;
-                case 3: d->shell[i] = repair_std_32; d->mode[i] = repair_mode03_32; break;
-                case 4: d->shell[i] = repair_std_32; d->mode[i] = repair_mode04_32; break;
-                case 5: d->shell[i] = repair_std_32; d->mode[i] = repair_mode05_32; break;
-                case 6: d->shell[i] = repair_std_32; d->mode[i] = repair_mode06_32; break;
-                case 7: d->shell[i] = repair_std_32; d->mode[i] = repair_mode07_32; break;
-                case 8: d->shell[i] = repair_std_32; d->mode[i] = repair_mode08_32; break;
-                case 9: d->shell[i] = repair_std_32; d->mode[i] = repair_mode09_32; break;
-                case 10: d->shell[i] = repair_std_32; d->mode[i] = repair_mode10_32; break;
-                case 11: d->shell[i] = repair_std_32; d->mode[i] = repair_mode01_32; break;
-                case 12: d->shell[i] = repair_std_32; d->mode[i] = repair_mode12_32; break;
-                case 13: d->shell[i] = repair_std_32; d->mode[i] = repair_mode13_32; break;
-                case 14: d->shell[i] = repair_std_32; d->mode[i] = repair_mode14_32; break;
-                case 15: d->shell[i] = repair_std_32; d->mode[i] = repair_mode15_32; break;
-                case 16: d->shell[i] = repair_std_32; d->mode[i] = repair_mode16_32; break;
-                case 17: d->shell[i] = repair_std_32; d->mode[i] = repair_mode17_32; break;
-                case 18: d->shell[i] = repair_std_32; d->mode[i] = repair_mode18_32; break;
-                case 19: d->shell[i] = repair_std_32; d->mode[i] = repair_mode19_32; break;
-                case 20: d->shell[i] = repair_std_32; d->mode[i] = repair_mode20_32; break;
-                case 21: d->shell[i] = repair_std_32; d->mode[i] = repair_mode21_32; break;
-                case 22: d->shell[i] = repair_std_32; d->mode[i] = repair_mode22_32; break;
-                case 23: d->shell[i] = repair_std_32; d->mode[i] = repair_mode23_32; break;
-                case 24: d->shell[i] = repair_std_32; d->mode[i] = repair_mode24_32; break;
-                case 25: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
-                case 26: d->shell[i] = repair_std_32; d->mode[i] = repair_mode26_32; break;
-                case 27: d->shell[i] = repair_std_32; d->mode[i] = repair_mode27_32; break;
-                case 28: d->shell[i] = repair_std_32; d->mode[i] = repair_mode28_32; break;
-                default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
+            case 0: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
+            case 1: d->shell[i] = repair_std_32; d->mode[i] = repair_mode01_32; break;
+            case 2: d->shell[i] = repair_std_32; d->mode[i] = repair_mode02_32; break;
+            case 3: d->shell[i] = repair_std_32; d->mode[i] = repair_mode03_32; break;
+            case 4: d->shell[i] = repair_std_32; d->mode[i] = repair_mode04_32; break;
+            case 5: d->shell[i] = repair_std_32; d->mode[i] = repair_mode05_32; break;
+            case 6: d->shell[i] = repair_std_32; d->mode[i] = repair_mode06_32; break;
+            case 7: d->shell[i] = repair_std_32; d->mode[i] = repair_mode07_32; break;
+            case 8: d->shell[i] = repair_std_32; d->mode[i] = repair_mode08_32; break;
+            case 9: d->shell[i] = repair_std_32; d->mode[i] = repair_mode09_32; break;
+            case 10: d->shell[i] = repair_std_32; d->mode[i] = repair_mode10_32; break;
+            case 11: d->shell[i] = repair_std_32; d->mode[i] = repair_mode01_32; break;
+            case 12: d->shell[i] = repair_std_32; d->mode[i] = repair_mode12_32; break;
+            case 13: d->shell[i] = repair_std_32; d->mode[i] = repair_mode13_32; break;
+            case 14: d->shell[i] = repair_std_32; d->mode[i] = repair_mode14_32; break;
+            case 15: d->shell[i] = repair_std_32; d->mode[i] = repair_mode15_32; break;
+            case 16: d->shell[i] = repair_std_32; d->mode[i] = repair_mode16_32; break;
+            case 17: d->shell[i] = repair_std_32; d->mode[i] = repair_mode17_32; break;
+            case 18: d->shell[i] = repair_std_32; d->mode[i] = repair_mode18_32; break;
+            case 19: d->shell[i] = repair_std_32; d->mode[i] = repair_mode19_32; break;
+            case 20: d->shell[i] = repair_std_32; d->mode[i] = repair_mode20_32; break;
+            case 21: d->shell[i] = repair_std_32; d->mode[i] = repair_mode21_32; break;
+            case 22: d->shell[i] = repair_std_32; d->mode[i] = repair_mode22_32; break;
+            case 23: d->shell[i] = repair_std_32; d->mode[i] = repair_mode23_32; break;
+            case 24: d->shell[i] = repair_std_32; d->mode[i] = repair_mode24_32; break;
+            case 25: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
+            case 26: d->shell[i] = repair_std_32; d->mode[i] = repair_mode26_32; break;
+            case 27: d->shell[i] = repair_std_32; d->mode[i] = repair_mode27_32; break;
+            case 28: d->shell[i] = repair_std_32; d->mode[i] = repair_mode28_32; break;
+            default: d->shell[i] = nullptr; d->mode[i] = nullptr; break;
             }
         }
     }
@@ -33075,15 +33707,15 @@ static void VS_CC ConvolutionCreate(
             if (side * side == size && side & 1) {
                 if (side == 3) {
                     switch (d->vi->format.bytesPerSample) {
-                        case 1: d->convolution = convolution_3x3_8; break;
-                        case 2: d->convolution = convolution_3x3_16; break;
-                        default: d->convolution = convolution_3x3_32; break;
+                    case 1: d->convolution = convolution_3x3_8; break;
+                    case 2: d->convolution = convolution_3x3_16; break;
+                    default: d->convolution = convolution_3x3_32; break;
                     }
                 } else {
                     switch (d->vi->format.bytesPerSample) {
-                        case 1: d->convolution = convolution_square_8; break;
-                        case 2: d->convolution = convolution_square_16; break;
-                        default: d->convolution = convolution_square_32; break;
+                    case 1: d->convolution = convolution_square_8; break;
+                    case 2: d->convolution = convolution_square_16; break;
+                    default: d->convolution = convolution_square_32; break;
                     }
                 }
             } else {
@@ -33091,87 +33723,87 @@ static void VS_CC ConvolutionCreate(
             }
         } else if (mode == "vertical") {
             switch (d->vi->format.bytesPerSample) {
-                case 1: d->convolution = convolution_vertical_8; break;
-                case 2: d->convolution = convolution_vertical_16; break;
-                default: d->convolution = convolution_vertical_32; break;
+            case 1: d->convolution = convolution_vertical_8; break;
+            case 2: d->convolution = convolution_vertical_16; break;
+            default: d->convolution = convolution_vertical_32; break;
             }
         } else if (mode == "horizontal") {
             switch (d->vi->format.bytesPerSample) {
-                case 1: d->convolution = convolution_horizontal_8; break;
-                case 2: d->convolution = convolution_horizontal_16; break;
-                default: d->convolution = convolution_horizontal_32; break;
+            case 1: d->convolution = convolution_horizontal_8; break;
+            case 2: d->convolution = convolution_horizontal_16; break;
+            default: d->convolution = convolution_horizontal_32; break;
             }
         } else if (mode == "both") {
             switch (d->vi->format.bytesPerSample) {
-                case 1: d->convolution = convolution_both_8; break;
-                case 2: d->convolution = convolution_both_16; break;
-                default: d->convolution = convolution_both_32; break;
+            case 1: d->convolution = convolution_both_8; break;
+            case 2: d->convolution = convolution_both_16; break;
+            default: d->convolution = convolution_both_32; break;
             }
         } else if (mode == "sobel") {
             switch (d->vi->format.bytesPerSample) {
-                case 1: d->convolution = convolution_3x3_8; break;
-                case 2: d->convolution = convolution_3x3_16; break;
-                default: d->convolution = convolution_3x3_32; break;
+            case 1: d->convolution = convolution_3x3_8; break;
+            case 2: d->convolution = convolution_3x3_16; break;
+            default: d->convolution = convolution_3x3_32; break;
             }
             d->weights = {0, -1, 0, -1, 0, 1, 0, 1, 0};
             d->sat = false;
             d->div = 2.0F;
         } else if (mode == "roberts") {
             switch (d->vi->format.bytesPerSample) {
-                case 1: d->convolution = convolution_3x3_8; break;
-                case 2: d->convolution = convolution_3x3_16; break;
-                default: d->convolution = convolution_3x3_32; break;
+            case 1: d->convolution = convolution_3x3_8; break;
+            case 2: d->convolution = convolution_3x3_16; break;
+            default: d->convolution = convolution_3x3_32; break;
             }
             d->weights = {0, 0, 0, 0, 2, -1, 0, -1, 0};
             d->sat = false;
             d->div = 2.0F;
         } else if (mode == "laplace") {
             switch (d->vi->format.bytesPerSample) {
-                case 1: d->convolution = convolution_3x3_8; break;
-                case 2: d->convolution = convolution_3x3_16; break;
-                default: d->convolution = convolution_3x3_32; break;
+            case 1: d->convolution = convolution_3x3_8; break;
+            case 2: d->convolution = convolution_3x3_16; break;
+            default: d->convolution = convolution_3x3_32; break;
             }
             d->weights = {1, 1, 1, 1, -8, 1, 1, 1, 1};
             d->sat = false;
             d->div = 8.0F;
         } else if (mode == "cartoon") {
             switch (d->vi->format.bytesPerSample) {
-                case 1: d->convolution = convolution_3x3_8; break;
-                case 2: d->convolution = convolution_3x3_16; break;
-                default: d->convolution = convolution_3x3_32; break;
+            case 1: d->convolution = convolution_3x3_8; break;
+            case 2: d->convolution = convolution_3x3_16; break;
+            default: d->convolution = convolution_3x3_32; break;
             }
             d->weights = {0, 2, -1, 0, -1, 0, 0, 0, 0};
             d->sat = true;
             d->div = -1.0F;
         } else if (mode == "min/max") {
             switch (d->vi->format.bytesPerSample) {
-                case 1: d->convolution = convolution_minmax_8; break;
-                case 2: d->convolution = convolution_minmax_16; break;
-                default: d->convolution = convolution_minmax_32; break;
+            case 1: d->convolution = convolution_minmax_8; break;
+            case 2: d->convolution = convolution_minmax_16; break;
+            default: d->convolution = convolution_minmax_32; break;
             }
         } else if (mode == "hprewitt") {
             switch (d->vi->format.bytesPerSample) {
-                case 1: d->convolution = convolution_hprewitt_8; break;
-                case 2: d->convolution = convolution_hprewitt_16; break;
-                default: d->convolution = convolution_hprewitt_32; break;
+            case 1: d->convolution = convolution_hprewitt_8; break;
+            case 2: d->convolution = convolution_hprewitt_16; break;
+            default: d->convolution = convolution_hprewitt_32; break;
             }
         } else if (mode == "prewitt") {
             switch (d->vi->format.bytesPerSample) {
-                case 1: d->convolution = convolution_prewitt_8; break;
-                case 2: d->convolution = convolution_prewitt_16; break;
-                default: d->convolution = convolution_prewitt_32; break;
+            case 1: d->convolution = convolution_prewitt_8; break;
+            case 2: d->convolution = convolution_prewitt_16; break;
+            default: d->convolution = convolution_prewitt_32; break;
             }
         } else if (mode == "kirsch4") {
             switch (d->vi->format.bytesPerSample) {
-                case 1: d->convolution = convolution_kirsch4_8; break;
-                case 2: d->convolution = convolution_kirsch4_16; break;
-                default: d->convolution = convolution_kirsch4_32; break;
+            case 1: d->convolution = convolution_kirsch4_8; break;
+            case 2: d->convolution = convolution_kirsch4_16; break;
+            default: d->convolution = convolution_kirsch4_32; break;
             }
         } else if (mode == "kirsch8") {
             switch (d->vi->format.bytesPerSample) {
-                case 1: d->convolution = convolution_kirsch8_8; break;
-                case 2: d->convolution = convolution_kirsch8_16; break;
-                default: d->convolution = convolution_kirsch8_32; break;
+            case 1: d->convolution = convolution_kirsch8_8; break;
+            case 2: d->convolution = convolution_kirsch8_16; break;
+            default: d->convolution = convolution_kirsch8_32; break;
             }
         } else {
             throw std::runtime_error("invalid mode specified");
@@ -34351,7 +34983,7 @@ static void expand_custom_32(
     
     for (int y = 0; y < src_h; y++) {
         for (int x = 0; x < src_w; x++) {
-            float acc = -FLT_MAX;
+            float acc = std::numeric_limits<float>::lowest();
             for (const auto& chunk : std::views::chunk(mode, 2)) {
                 int abs_x = std::clamp(x + chunk[0], 0, border_w);
                 int abs_y = std::clamp(y + chunk[1], 0, border_h);
@@ -35663,7 +36295,7 @@ static void inpand_custom_32(
     
     for (int y = 0; y < src_h; y++) {
         for (int x = 0; x < src_w; x++) {
-            float acc = FLT_MAX;
+            float acc = std::numeric_limits<float>::max();
             for (const auto& chunk : std::views::chunk(mode, 2)) {
                 int abs_x = std::clamp(x + chunk[0], 0, border_w);
                 int abs_y = std::clamp(y + chunk[1], 0, border_h);
@@ -38396,7 +39028,7 @@ static void VS_CC BinarizeCreate(
 }
 
 VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI* vspapi) {
-    vspapi->configPlugin("com.artyfox.plugins", "artyfox", "A disjointed set of filters", VS_MAKE_VERSION(23, 3), VAPOURSYNTH_API_VERSION, 0, plugin);
+    vspapi->configPlugin("com.artyfox.plugins", "artyfox", "A disjointed set of filters", VS_MAKE_VERSION(24, 0), VAPOURSYNTH_API_VERSION, 0, plugin);
     vspapi->registerFunction(
         "BitDepth",
         "clip:vnode;"
@@ -38410,7 +39042,7 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
     vspapi->registerFunction(
         "Linearize",
         "clip:vnode;"
-        "gamma:data:opt;",
+        "gamma:int:opt;",
         "clip:vnode;",
         LinearizeCreate,
         nullptr,
@@ -38419,7 +39051,7 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
     vspapi->registerFunction(
         "Transfer",
         "clip:vnode;"
-        "gamma:data:opt;",
+        "gamma:int:opt;",
         "clip:vnode;",
         TransferCreate,
         nullptr,
@@ -38439,7 +39071,7 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
         "c:float:opt;"
         "taps:float:opt;"
         "confine:data:opt;"
-        "gamma:data:opt;",
+        "gamma:int:opt;",
         "clip:vnode;",
         ResizeCreate,
         nullptr,
@@ -38459,16 +39091,26 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
         "c:float:opt;"
         "taps:float:opt;"
         "confine:data:opt;"
-        "reg:float:opt;",
+        "reg:float[]:opt;",
         "clip:vnode;",
         DescaleCreate,
         nullptr,
         plugin
     );
     vspapi->registerFunction(
+        "Convert",
+        "clip:vnode;"
+        "color_family:int;"
+        "matrix:int:opt;",
+        "clip:vnode;",
+        ConvertCreate,
+        nullptr,
+        plugin
+    );
+    vspapi->registerFunction(
         "Mean",
         "clip:vnode;"
-         "mode:data:opt;"
+        "mode:data:opt;"
         "plane:int:opt;"
         "norm:int:opt;",
         "clip:vnode;",
