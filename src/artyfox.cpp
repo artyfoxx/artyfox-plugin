@@ -27,13 +27,15 @@ static void VS_CC FilterFree(void* instanceData, VSCore* core UNUSED, const VSAP
     delete d;
 }
 
-static inline bool is_correct_format(const VSVideoInfo* vi) noexcept {
+static inline bool is_supported_format(const VSVideoFormat format) {
     return (
-        vsh::isConstantVideoFormat(vi) && (
-            (vi->format.sampleType == stInteger && vi->format.bitsPerSample >= 8 && vi->format.bitsPerSample <= 16) ||
-            (vi->format.sampleType == stFloat && vi->format.bitsPerSample == 32)
-        )
+        (format.sampleType == stInteger && format.bitsPerSample >= 8 && format.bitsPerSample <= 16) ||
+        (format.sampleType == stFloat && format.bitsPerSample == 32)
     );
+}
+
+static inline bool is_correct_format(const VSVideoInfo* vi) noexcept {
+    return vsh::isConstantVideoFormat(vi) && is_supported_format(vi->format);
 }
 
 static inline bool is_correct_format_32(const VSVideoInfo* vi) noexcept {
@@ -339,7 +341,7 @@ static const VSFrame* VS_CC BitDepthGetFrame(
                 vsapi->freeFrame(src);
                 return nullptr;
             }
-            if (range != VSC_RANGE_FULL && range != VSC_RANGE_LIMITED) {
+            if (range & -2) {
                 vsapi->setFilterError("BitDepth: the \"_Range\" frame property has an unsupported value, set \"range\" explicitly", frameCtx);
                 vsapi->freeFrame(src);
                 return nullptr;
@@ -419,6 +421,11 @@ static void VS_CC BitDepthCreate(
         d->range = -1;
     }
     
+    if (_MM_GET_ROUNDING_MODE() != _MM_ROUND_NEAREST) {
+        vsapi->mapSetError(out, "BitDepth: an incorrect processor rounding mode has been set");
+        return;
+    }
+    
     d->vi.format.bitsPerSample = bits;
     d->vi.format.bytesPerSample = bytes;
     d->vi.format.sampleType = (bits == 32) ? stFloat : stInteger;
@@ -442,91 +449,119 @@ public:
     ~TransferData() { vsapi->freeNode(node); }
 };
 
-// exp2(log2(x) * y); 0.5 ulp
-// Based on: https://jrfonseca.blogspot.com/2008/09/fast-sse2-pow-tables-or-polynomials.html
-// All checks are removed because ffast-math is used.
-// x = 0 returns 0, which satisfies the use case.
-// x < 0 and y <= 0 contradict the conditions of the use case and are not processed.
-static __m256 simd_pow_ps_pd(__m256 x, __m256d y) noexcept {
+// Based on: https://github.com/jeremybarnes/cephes/blob/master/single/logf.c
+static inline __m256 simd_log_ps(__m256 x) noexcept {
+    const __m256i inf = _mm256_set1_epi32(0x7F800000);
+    const __m256 half = _mm256_set1_ps(0.5F);
+    const __m256 one = _mm256_set1_ps(1.0F);
     __m256i i = _mm256_castps_si256(x);
-    __m256i bias = _mm256_set1_epi32(127);
-    __m256i exp = _mm256_sub_epi32(_mm256_srli_epi32(_mm256_and_si256(i, _mm256_set1_epi32(0x7F800000)), 23), bias);
-    __m256 mant = _mm256_or_ps(_mm256_castsi256_ps(_mm256_and_si256(i, _mm256_set1_epi32(0x007FFFFF))), _mm256_set1_ps(1.0F));
-    __m256d m0 = _mm256_cvtps_pd(_mm256_extractf128_ps(mant, 0));
-    __m256d m1 = _mm256_cvtps_pd(_mm256_extractf128_ps(mant, 1));
-    __m256d temp = _mm256_set1_pd(0.0029290200848161477), p0 = temp, p1 = temp;
-    temp = _mm256_set1_pd(-0.048633183278885168), p0 = _mm256_fmadd_pd(p0, m0, temp), p1 = _mm256_fmadd_pd(p1, m1, temp);
-    temp = _mm256_set1_pd(0.36573319077073368), p0 = _mm256_fmadd_pd(p0, m0, temp), p1 = _mm256_fmadd_pd(p1, m1, temp);
-    temp = _mm256_set1_pd(-1.6454916622598008), p0 = _mm256_fmadd_pd(p0, m0, temp), p1 = _mm256_fmadd_pd(p1, m1, temp);
-    temp = _mm256_set1_pd(4.9271656462993851), p0 = _mm256_fmadd_pd(p0, m0, temp), p1 = _mm256_fmadd_pd(p1, m1, temp);
-    temp = _mm256_set1_pd(-10.331415641012363), p0 = _mm256_fmadd_pd(p0, m0, temp), p1 = _mm256_fmadd_pd(p1, m1, temp);
-    temp = _mm256_set1_pd(15.540128043817649), p0 = _mm256_fmadd_pd(p0, m0, temp), p1 = _mm256_fmadd_pd(p1, m1, temp);
-    temp = _mm256_set1_pd(-16.905304327891724), p0 = _mm256_fmadd_pd(p0, m0, temp), p1 = _mm256_fmadd_pd(p1, m1, temp);
-    temp = _mm256_set1_pd(13.296487881230806), p0 = _mm256_fmadd_pd(p0, m0, temp), p1 = _mm256_fmadd_pd(p1, m1, temp);
-    temp = _mm256_set1_pd(-7.6638533210657123), p0 = _mm256_fmadd_pd(p0, m0, temp), p1 = _mm256_fmadd_pd(p1, m1, temp);
-    temp = _mm256_set1_pd(3.9049493931218771), p0 = _mm256_fmadd_pd(p0, m0, temp), p1 = _mm256_fmadd_pd(p1, m1, temp);
-    temp = _mm256_set1_pd(1.0);
-    p0 = _mm256_fmadd_pd(p0, _mm256_sub_pd(m0, temp), _mm256_cvtepi32_pd(_mm256_extracti128_si256(exp, 0)));
-    p1 = _mm256_fmadd_pd(p1, _mm256_sub_pd(m1, temp), _mm256_cvtepi32_pd(_mm256_extracti128_si256(exp, 1)));
-    p0 = _mm256_mul_pd(p0, y), p1 = _mm256_mul_pd(p1, y);
-    temp = _mm256_set1_pd(127.0), p0 = _mm256_min_pd(p0, temp), p1 = _mm256_min_pd(p1, temp);
-    temp = _mm256_set1_pd(-127.0), p0 = _mm256_max_pd(p0, temp), p1 = _mm256_max_pd(p1, temp);
-    __m256d i0 = _mm256_floor_pd(p0), i1 = _mm256_floor_pd(p1);
-    __m256d f0 = _mm256_sub_pd(p0, i0), f1 = _mm256_sub_pd(p1, i1);
-    __m256d ei0 = _mm256_cvtps_pd(_mm_castsi128_ps(_mm_slli_epi32(_mm_add_epi32(_mm256_cvttpd_epi32(i0), _mm256_castsi256_si128(bias)), 23)));
-    __m256d ei1 = _mm256_cvtps_pd(_mm_castsi128_ps(_mm_slli_epi32(_mm_add_epi32(_mm256_cvttpd_epi32(i1), _mm256_castsi256_si128(bias)), 23)));
-    temp = _mm256_set1_pd(1.0150336705309649e-07), p0 = temp, p1 = temp;
-    temp = _mm256_set1_pd(1.3259405609345135e-06), p0 = _mm256_fmadd_pd(p0, f0, temp), p1 = _mm256_fmadd_pd(p1, f1, temp);
-    temp = _mm256_set1_pd(1.5252984838653427e-05), p0 = _mm256_fmadd_pd(p0, f0, temp), p1 = _mm256_fmadd_pd(p1, f1, temp);
-    temp = _mm256_set1_pd(0.00015403434948071791), p0 = _mm256_fmadd_pd(p0, f0, temp), p1 = _mm256_fmadd_pd(p1, f1, temp);
-    temp = _mm256_set1_pd(0.0013333557617604443), p0 = _mm256_fmadd_pd(p0, f0, temp), p1 = _mm256_fmadd_pd(p1, f1, temp);
-    temp = _mm256_set1_pd(0.0096181291920672454), p0 = _mm256_fmadd_pd(p0, f0, temp), p1 = _mm256_fmadd_pd(p1, f1, temp);
-    temp = _mm256_set1_pd(0.05550410866868561), p0 = _mm256_fmadd_pd(p0, f0, temp), p1 = _mm256_fmadd_pd(p1, f1, temp);
-    temp = _mm256_set1_pd(0.24022650695649653), p0 = _mm256_fmadd_pd(p0, f0, temp), p1 = _mm256_fmadd_pd(p1, f1, temp);
-    temp = _mm256_set1_pd(0.69314718055987101), p0 = _mm256_fmadd_pd(p0, f0, temp), p1 = _mm256_fmadd_pd(p1, f1, temp);
-    temp = _mm256_set1_pd(1.0000000000000127), p0 = _mm256_fmadd_pd(p0, f0, temp), p1 = _mm256_fmadd_pd(p1, f1, temp);
-    p0 = _mm256_mul_pd(ei0, p0), p1 = _mm256_mul_pd(ei1, p1);
-    return _mm256_setr_m128(_mm256_cvtpd_ps(p0), _mm256_cvtpd_ps(p1));
+    __m256 e = _mm256_cvtepi32_ps(_mm256_sub_epi32(_mm256_srli_epi32(_mm256_and_si256(inf, i), 23), _mm256_set1_epi32(127)));
+    x = _mm256_or_ps(_mm256_castsi256_ps(_mm256_andnot_si256(inf, i)), half);
+    __m256 mask = _mm256_cmp_ps(x, _mm256_set1_ps(0.707106781186547524F), _CMP_LT_OQ);
+    e = _mm256_add_ps(e, _mm256_andnot_ps(mask, one));
+    x = _mm256_sub_ps(_mm256_add_ps(x, _mm256_and_ps(mask, x)), one);
+    __m256 z = _mm256_mul_ps(x, x);
+    __m256 y = _mm256_set1_ps(7.0376836292e-2F);
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(-1.1514610310e-1F));
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(1.1676998740e-1F));
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(-1.2420140846e-1F));
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(1.4249322787e-1F));
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(-1.6668057665e-1F));
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(2.0000714765e-1F));
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(-2.4999993993e-1F));
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(3.3333331174e-1F));
+    y = _mm256_mul_ps(_mm256_mul_ps(y, x), z);
+    y = _mm256_fmadd_ps(e, _mm256_set1_ps(-2.12194440e-4F), y);
+    y = _mm256_fnmadd_ps(z, half, y);
+    return _mm256_fmadd_ps(e, _mm256_set1_ps(0.693359375F), _mm256_add_ps(x, y));
 }
 
-// based on: https://www.kernel.org/doc/html/v4.8/media/uapi/v4l/pixfmt-007.html
+// Based on: https://github.com/jeremybarnes/cephes/blob/master/single/expf.c
+static inline __m256 simd_exp_ps(__m256 x) noexcept {
+    x = _mm256_min_ps(x, _mm256_set1_ps(88.3762626647949F));
+    x = _mm256_max_ps(x, _mm256_set1_ps(-88.3762626647949F));
+    __m256 i = _mm256_floor_ps(_mm256_fmadd_ps(x, _mm256_set1_ps(1.44269504088896341F), _mm256_set1_ps(0.5F)));
+    __m256 e = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_add_epi32(_mm256_cvttps_epi32(i), _mm256_set1_epi32(127)), 23));
+    x = _mm256_fnmadd_ps(i, _mm256_set1_ps(0.693359375F), x);
+    x = _mm256_fnmadd_ps(i, _mm256_set1_ps(-2.12194440e-4F), x);
+    __m256 y = _mm256_set1_ps(1.9875691500e-4F);
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(1.3981999507e-3F));
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(8.3334519073e-3F));
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(4.1665795894e-2F));
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(1.6666665459e-1F));
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(5.0000001201e-1F));
+    y = _mm256_add_ps(_mm256_fmadd_ps(y, _mm256_mul_ps(x, x), x), _mm256_set1_ps(1.0F));
+    return _mm256_mul_ps(y, e);
+}
+
+static inline __m256 simd_pow_ps(__m256 x, __m256 y) noexcept {
+    return simd_exp_ps(_mm256_mul_ps(simd_log_ps(x), y));
+}
+
+static inline __m256 simd_log10_ps(__m256 x) noexcept {
+    return _mm256_div_ps(simd_log_ps(x), _mm256_set1_ps(std::numbers::ln10_v<float>));
+}
+
+static inline __m256 simd_exp10_ps(__m256 x) noexcept {
+    return simd_exp_ps(_mm256_mul_ps(x, _mm256_set1_ps(std::numbers::ln10_v<float>)));
+}
+
+static inline __m256 simd_abs_ps(__m256 x) noexcept {
+    return _mm256_castsi256_ps(_mm256_and_si256(_mm256_set1_epi32(0x7FFFFFFF), _mm256_castps_si256(x)));
+}
+
+static inline __m256 simd_copysign_ps(__m256 x, __m256 y) noexcept {
+    const __m256i vabs = _mm256_set1_epi32(0x7FFFFFFF);
+    return _mm256_castsi256_ps(_mm256_or_si256(_mm256_and_si256(vabs, _mm256_castps_si256(x)), _mm256_andnot_si256(vabs, _mm256_castps_si256(y))));
+}
+
+// Based on: https://www.kernel.org/doc/html/v4.8/media/uapi/v4l/pixfmt-007.html
 static __m256 simd_smpte170m_to_linear_ps(__m256 pix) noexcept {
-    const __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
-    __m256 pix_abs = _mm256_and_ps(pix, v_abs);
+    __m256 pix_abs = simd_abs_ps(pix);
     __m256 branch0 = _mm256_div_ps(pix_abs, _mm256_set1_ps(4.5F));
     __m256 branch1 = _mm256_div_ps(_mm256_add_ps(pix_abs, _mm256_set1_ps(0.099F)), _mm256_set1_ps(1.099F));
-    branch1 = simd_pow_ps_pd(branch1, _mm256_set1_pd(1.0 / 0.45));
+    branch1 = simd_pow_ps(branch1, _mm256_set1_ps(1.0F / 0.45F));
     __m256 res = _mm256_blendv_ps(branch0, branch1, _mm256_cmp_ps(pix_abs, _mm256_set1_ps(0.081F), _CMP_GE_OQ));
-    return _mm256_or_ps(_mm256_andnot_ps(v_abs, pix), res);
+    return simd_copysign_ps(res, pix);
 }
 
 static __m256 simd_srgb_to_linear_ps(__m256 pix) noexcept {
-    const __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
-    __m256 pix_abs = _mm256_and_ps(pix, v_abs);
+    __m256 pix_abs = simd_abs_ps(pix);
     __m256 branch0 = _mm256_div_ps(pix_abs, _mm256_set1_ps(12.92F));
     __m256 branch1 = _mm256_div_ps(_mm256_add_ps(pix_abs, _mm256_set1_ps(0.055F)), _mm256_set1_ps(1.055F));
-    branch1 = simd_pow_ps_pd(branch1, _mm256_set1_pd(2.4));
+    branch1 = simd_pow_ps(branch1, _mm256_set1_ps(2.4F));
     __m256 res = _mm256_blendv_ps(branch0, branch1, _mm256_cmp_ps(pix_abs, _mm256_set1_ps(0.04045F), _CMP_GT_OQ));
-    return _mm256_or_ps(_mm256_andnot_ps(v_abs, pix), res);
+    return simd_copysign_ps(res, pix);
 }
 
 static __m256 simd_smpte240m_to_linear_ps(__m256 pix) noexcept {
-    const __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
-    __m256 pix_abs = _mm256_and_ps(pix, v_abs);
+    __m256 pix_abs = simd_abs_ps(pix);
     __m256 branch0 = _mm256_div_ps(pix_abs, _mm256_set1_ps(4.0F));
     __m256 branch1 = _mm256_div_ps(_mm256_add_ps(pix_abs, _mm256_set1_ps(0.1115F)), _mm256_set1_ps(1.1115F));
-    branch1 = simd_pow_ps_pd(branch1, _mm256_set1_pd(1.0 / 0.45));
+    branch1 = simd_pow_ps(branch1, _mm256_set1_ps(1.0F / 0.45F));
     __m256 res = _mm256_blendv_ps(branch0, branch1, _mm256_cmp_ps(pix_abs, _mm256_set1_ps(0.0913F), _CMP_GE_OQ));
-    return _mm256_or_ps(_mm256_andnot_ps(v_abs, pix), res);
+    return simd_copysign_ps(res, pix);
 }
 
+// Based on: https://www.kernel.org/doc/html/v4.8/media/uapi/v4l/pixfmt-008.html
 static __m256 simd_smpte2084_to_linear_ps(__m256 pix) noexcept {
-    const __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
-    __m256 v_pow = simd_pow_ps_pd(_mm256_and_ps(pix, v_abs), _mm256_set1_pd(1.0 / 78.84375));
+    __m256 v_pow = simd_pow_ps(simd_abs_ps(pix), _mm256_set1_ps(1.0F / 78.84375F));
     __m256 v_nom = _mm256_max_ps(_mm256_sub_ps(v_pow, _mm256_set1_ps(0.8359375F)), _mm256_setzero_ps());
     __m256 v_den = _mm256_fnmadd_ps(v_pow, _mm256_set1_ps(18.6875F), _mm256_set1_ps(18.8515625F));
-    __m256 res = simd_pow_ps_pd(_mm256_div_ps(v_nom, v_den), _mm256_set1_pd(1.0 / 0.1593017578125));
-    return _mm256_or_ps(_mm256_andnot_ps(v_abs, pix), res);
+    __m256 res = simd_pow_ps(_mm256_div_ps(v_nom, v_den), _mm256_set1_ps(1.0F / 0.1593017578125F));
+    return simd_copysign_ps(res, pix);
+}
+
+static __m256 simd_log100_to_linear_ps(__m256 pix) noexcept {
+    __m256 pix_abs = simd_abs_ps(pix);
+    __m256 res = simd_exp10_ps(_mm256_mul_ps(_mm256_sub_ps(pix_abs, _mm256_set1_ps(1.0F)), _mm256_set1_ps(2.0F)));
+    return simd_copysign_ps(res, pix);
+}
+
+static __m256 simd_log316_to_linear_ps(__m256 pix) noexcept {
+    __m256 pix_abs = simd_abs_ps(pix);
+    __m256 res = simd_exp10_ps(_mm256_mul_ps(_mm256_sub_ps(pix_abs, _mm256_set1_ps(1.0F)), _mm256_set1_ps(2.5F)));
+    return simd_copysign_ps(res, pix);
 }
 
 static void transfer_shell(
@@ -598,6 +633,12 @@ static const VSFrame* VS_CC LinearizeGetFrame(
             case VSC_TRANSFER_ST2084:
                 transfer = simd_smpte2084_to_linear_ps;
                 break;
+            case VSC_TRANSFER_LOG_100:
+                transfer = simd_log100_to_linear_ps;
+                break;
+            case VSC_TRANSFER_LOG_316:
+                transfer = simd_log316_to_linear_ps;
+                break;
             default:
                 vsapi->setFilterError("Linearize: the \"_Transfer\" frame property has an unsupported value, set \"gamma\" explicitly", frameCtx);
                 vsapi->freeFrame(src);
@@ -667,6 +708,12 @@ static void VS_CC LinearizeCreate(
         case VSC_TRANSFER_ST2084:
             d->transfer = simd_smpte2084_to_linear_ps;
             break;
+        case VSC_TRANSFER_LOG_100:
+            d->transfer = simd_log100_to_linear_ps;
+            break;
+        case VSC_TRANSFER_LOG_316:
+            d->transfer = simd_log316_to_linear_ps;
+            break;
         default:
             vsapi->mapSetError(out, "Linearize: invalid gamma specified");
             return;
@@ -686,42 +733,50 @@ static void VS_CC LinearizeCreate(
 }
 
 static __m256 simd_linear_to_smpte170m_ps(__m256 pix) noexcept {
-    const __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
-    __m256 pix_abs = _mm256_and_ps(pix, v_abs);
+    __m256 pix_abs = simd_abs_ps(pix);
     __m256 branch0 = _mm256_mul_ps(pix_abs, _mm256_set1_ps(4.5F));
-    __m256 branch1 = simd_pow_ps_pd(pix_abs, _mm256_set1_pd(0.45));
+    __m256 branch1 = simd_pow_ps(pix_abs, _mm256_set1_ps(0.45F));
     branch1 = _mm256_fmsub_ps(branch1, _mm256_set1_ps(1.099F), _mm256_set1_ps(0.099F));
     __m256 res = _mm256_blendv_ps(branch0, branch1, _mm256_cmp_ps(pix_abs, _mm256_set1_ps(0.018F), _CMP_GE_OQ));
-    return _mm256_or_ps(_mm256_andnot_ps(v_abs, pix), res);
+    return simd_copysign_ps(res, pix);
 }
 
 static __m256 simd_linear_to_srgb_ps(__m256 pix) noexcept {
-    const __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
-    __m256 pix_abs = _mm256_and_ps(pix, v_abs);
+    __m256 pix_abs = simd_abs_ps(pix);
     __m256 branch0 = _mm256_mul_ps(pix_abs, _mm256_set1_ps(12.92F));
-    __m256 branch1 = simd_pow_ps_pd(pix_abs, _mm256_set1_pd(1.0 / 2.4));
+    __m256 branch1 = simd_pow_ps(pix_abs, _mm256_set1_ps(1.0F / 2.4F));
     branch1 = _mm256_fmsub_ps(branch1, _mm256_set1_ps(1.055F), _mm256_set1_ps(0.055F));
     __m256 res = _mm256_blendv_ps(branch0, branch1, _mm256_cmp_ps(pix_abs, _mm256_set1_ps(0.0031308F), _CMP_GT_OQ));
-    return _mm256_or_ps(_mm256_andnot_ps(v_abs, pix), res);
+    return simd_copysign_ps(res, pix);
 }
 
 static __m256 simd_linear_to_smpte240m_ps(__m256 pix) noexcept {
-    const __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
-    __m256 pix_abs = _mm256_and_ps(pix, v_abs);
+    __m256 pix_abs = simd_abs_ps(pix);
     __m256 branch0 = _mm256_mul_ps(pix_abs, _mm256_set1_ps(4.0F));
-    __m256 branch1 = simd_pow_ps_pd(pix_abs, _mm256_set1_pd(0.45));
+    __m256 branch1 = simd_pow_ps(pix_abs, _mm256_set1_ps(0.45F));
     branch1 = _mm256_fmsub_ps(branch1, _mm256_set1_ps(1.1115F), _mm256_set1_ps(0.1115F));
     __m256 res = _mm256_blendv_ps(branch0, branch1, _mm256_cmp_ps(pix_abs, _mm256_set1_ps(0.0228F), _CMP_GE_OQ));
-    return _mm256_or_ps(_mm256_andnot_ps(v_abs, pix), res);
+    return simd_copysign_ps(res, pix);
 }
 
 static __m256 simd_linear_to_smpte2084_ps(__m256 pix) noexcept {
-    const __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
-    __m256 v_pow = simd_pow_ps_pd(_mm256_and_ps(pix, v_abs), _mm256_set1_pd(0.1593017578125));
+    __m256 v_pow = simd_pow_ps(simd_abs_ps(pix), _mm256_set1_ps(0.1593017578125F));
     __m256 v_nom = _mm256_fmadd_ps(v_pow, _mm256_set1_ps(18.8515625F), _mm256_set1_ps(0.8359375F));
     __m256 v_den = _mm256_fmadd_ps(v_pow, _mm256_set1_ps(18.6875F), _mm256_set1_ps(1.0F));
-    __m256 res = simd_pow_ps_pd(_mm256_div_ps(v_nom, v_den), _mm256_set1_pd(78.84375));
-    return _mm256_or_ps(_mm256_andnot_ps(v_abs, pix), res);
+    __m256 res = simd_pow_ps(_mm256_div_ps(v_nom, v_den), _mm256_set1_ps(78.84375F));
+    return simd_copysign_ps(res, pix);
+}
+
+static __m256 simd_linear_to_log100_ps(__m256 pix) noexcept {
+    __m256 pix_abs = simd_abs_ps(pix);
+    __m256 res = _mm256_add_ps(_mm256_div_ps(simd_log10_ps(pix_abs), _mm256_set1_ps(2.0F)), _mm256_set1_ps(1.0F));
+    return simd_copysign_ps(_mm256_max_ps(res, _mm256_setzero_ps()), pix);
+}
+
+static __m256 simd_linear_to_log316_ps(__m256 pix) noexcept {
+    __m256 pix_abs = simd_abs_ps(pix);
+    __m256 res = _mm256_add_ps(_mm256_div_ps(simd_log10_ps(pix_abs), _mm256_set1_ps(2.5F)), _mm256_set1_ps(1.0F));
+    return simd_copysign_ps(_mm256_max_ps(res, _mm256_setzero_ps()), pix);
 }
 
 static const VSFrame* VS_CC TransferGetFrame(
@@ -764,6 +819,12 @@ static const VSFrame* VS_CC TransferGetFrame(
                 break;
             case VSC_TRANSFER_ST2084:
                 transfer = simd_linear_to_smpte2084_ps;
+                break;
+            case VSC_TRANSFER_LOG_100:
+                transfer = simd_linear_to_log100_ps;
+                break;
+            case VSC_TRANSFER_LOG_316:
+                transfer = simd_linear_to_log316_ps;
                 break;
             default:
                 vsapi->setFilterError("Transfer: the \"_Transfer\" frame property has an unsupported value, set \"gamma\" explicitly", frameCtx);
@@ -834,6 +895,12 @@ static void VS_CC TransferCreate(
         case VSC_TRANSFER_ST2084:
             d->transfer = simd_linear_to_smpte2084_ps;
             break;
+        case VSC_TRANSFER_LOG_100:
+            d->transfer = simd_linear_to_log100_ps;
+            break;
+        case VSC_TRANSFER_LOG_316:
+            d->transfer = simd_linear_to_log316_ps;
+            break;
         default:
             vsapi->mapSetError(out, "Transfer: invalid gamma specified");
             return;
@@ -858,61 +925,6 @@ static inline double sinc(double x) noexcept {
     }
     x *= std::numbers::pi;
     return std::sin(x) / x;
-}
-
-// Based on: https://www.advanpix.com/2015/11/11/rational-approximations-for-the-modified-bessel-function-of-the-first-kind-i0-computations-double-precision/
-// Works correctly for x < 500.
-// For x >= 500 it is necessary to split exp(x), but since in this case x <= 32, this branch is not implemented.
-static inline double bessel_i0(double x) noexcept {
-    // 2.38eps
-    if (x < 7.75) {
-        x /= 2.0;
-        x *= x;
-        double u = 1.1497640034400735733456400e-29;
-        u = u * x + 2.0732014503197852176921968e-27;
-        u = u * x + 5.9203280572170548134753422e-25;
-        u = u * x + 1.3141332422663039834197910e-22;
-        u = u * x + 2.5791926805873898803749321e-20;
-        u = u * x + 4.3583591008893599099577755e-18;
-        u = u * x + 6.2760839879536225394314453e-16;
-        u = u * x + 7.5940582595094190098755663e-14;
-        u = u * x + 7.5940584360755226536109511e-12;
-        u = u * x + 6.1511873265092916275099070e-10;
-        u = u * x + 3.9367598891475388547279760e-08;
-        u = u * x + 1.9290123456788994104574754e-06;
-        u = u * x + 6.9444444444444568581891535e-05;
-        u = u * x + 1.7361111111111110294015271e-03;
-        u = u * x + 2.7777777777777777805664954e-02;
-        u = u * x + 2.4999999999999999999629693e-01;
-        u = u * x + 1.0000000000000000000000801e+00;
-        return u * x + 1.0;
-    }
-    // 0.72eps
-    double x_rcp = 1.0 / x;
-    double u = 1.6069467093441596329340754e+16;
-    u = u * x_rcp + -2.1363029690365351606041265e+16;
-    u = u * x_rcp + 1.3012646806421079076251950e+16;
-    u = u * x_rcp + -4.8049082153027457378879746e+15;
-    u = u * x_rcp + 1.1989242681178569338129044e+15;
-    u = u * x_rcp + -2.1323049786724612220362154e+14;
-    u = u * x_rcp + 2.7752144774934763122129261e+13;
-    u = u * x_rcp + -2.6632742974569782078420204e+12;
-    u = u * x_rcp + 1.8592340458074104721496236e+11;
-    u = u * x_rcp + -8.9270060370015930749184222e+09;
-    u = u * x_rcp + 2.3518420447411254516178388e+08;
-    u = u * x_rcp + 2.6092888649549172879282592e+06;
-    u = u * x_rcp + -5.9355022509673600842060002e+05;
-    u = u * x_rcp + 3.1275740782277570164423916e+04;
-    u = u * x_rcp + -1.0026890180180668595066918e+03;
-    u = u * x_rcp + 2.2725199603010833194037016e+01;
-    u = u * x_rcp + -1.0699095472110916094973951e-01;
-    u = u * x_rcp + 9.4085204199017869159183831e-02;
-    u = u * x_rcp + 4.4718622769244715693031735e-02;
-    u = u * x_rcp + 2.9219501690198775910219311e-02;
-    u = u * x_rcp + 2.8050628884163787533196746e-02;
-    u = u * x_rcp + 4.9867785050353992900698488e-02;
-    u = u * x_rcp + 3.9894228040143265335649948e-01;
-    return std::exp(x) * u / std::sqrt(x);
 }
 
 // Based on: https://entropymine.com/imageworsener/pixelmixing/
@@ -1274,7 +1286,7 @@ struct kernel_kaiser {
         x = std::abs(x);
         if (x < taps) {
             double nx = x / taps;
-            return sinc(x) * bessel_i0(beta * std::sqrt(1.0 - nx * nx)) / i0_beta;
+            return sinc(x) * std::cyl_bessel_i(0.0, beta * std::sqrt(1.0 - nx * nx)) / i0_beta;
         }
         return 0.0;
     }
@@ -2577,7 +2589,7 @@ static void resize_height_single(
     _mm_free(bufp);
 }
 
-template <typename T>
+template<typename T>
 static const VSFrame* VS_CC ResizeGetFrame(
     int n, int activationReason, void* instanceData, void** frameData UNUSED,
     VSFrameContext* frameCtx, VSCore* core, const VSAPI* vsapi
@@ -2611,7 +2623,7 @@ static const VSFrame* VS_CC ResizeGetFrame(
             if (err && fi->sampleType == stInteger && transfer_lo) {
                 throw std::runtime_error("the \"_Range\" frame property is missing");
             }
-            if (range != VSC_RANGE_FULL && range != VSC_RANGE_LIMITED) {
+            if (range & -2) {
                 throw std::runtime_error("the \"_Range\" frame property has an unsupported value");
             }
             if (fi->sampleType == stInteger && !transfer_lo) {
@@ -2645,6 +2657,14 @@ static const VSFrame* VS_CC ResizeGetFrame(
                 case VSC_TRANSFER_ST2084:
                     transfer_lo = simd_smpte2084_to_linear_ps;
                     transfer_hi = simd_linear_to_smpte2084_ps;
+                    break;
+                case VSC_TRANSFER_LOG_100:
+                    transfer_lo = simd_log100_to_linear_ps;
+                    transfer_hi = simd_linear_to_log100_ps;
+                    break;
+                case VSC_TRANSFER_LOG_316:
+                    transfer_lo = simd_log316_to_linear_ps;
+                    transfer_hi = simd_linear_to_log316_ps;
                     break;
                 case VSC_TRANSFER_LINEAR:
                     transfer_lo = nullptr;
@@ -2818,6 +2838,14 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
                 d->transfer_lo = simd_smpte2084_to_linear_ps;
                 d->transfer_hi = simd_linear_to_smpte2084_ps;
                 break;
+            case VSC_TRANSFER_LOG_100:
+                d->transfer_lo = simd_log100_to_linear_ps;
+                d->transfer_hi = simd_linear_to_log100_ps;
+                break;
+            case VSC_TRANSFER_LOG_316:
+                d->transfer_lo = simd_log316_to_linear_ps;
+                d->transfer_hi = simd_linear_to_log316_ps;
+                break;
             case VSC_TRANSFER_LINEAR:
                 d->transfer_lo = nullptr;
                 d->transfer_hi = nullptr;
@@ -2933,7 +2961,7 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
             if (beta <= 0.0 || beta > 32.0) {
                 throw std::runtime_error("beta must be between 0 and 32");
             }
-            kernel_w = kernel_h = kernel_kaiser{taps, beta, bessel_i0(beta)};
+            kernel_w = kernel_h = kernel_kaiser{taps, beta, std::cyl_bessel_i(0.0, beta)};
         } else if (kernel == "gauss") {
             double p = vsapi->mapGetFloat(in, "b", 0, &err);
             if (err) {
@@ -3002,7 +3030,7 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
             if (err) {
                 throw std::runtime_error("the \"_ChromaLocation\" frame property is missing");
             }
-            if (d->chromaloc < VSC_CHROMA_LEFT || d->chromaloc > VSC_CHROMA_BOTTOM) {
+            if (d->chromaloc < 0 || d->chromaloc > 5) {
                 throw std::runtime_error("the \"_ChromaLocation\" frame property has an unsupported value");
             }
             
@@ -3011,7 +3039,7 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
                 int chroma_dst_w = d->dst_width >> d->vi.format.subSamplingW;
                 double chroma_start_w = start_w / (1 << d->vi.format.subSamplingW);
                 double chroma_real_w = real_w / (1 << d->vi.format.subSamplingW);
-                if (d->chromaloc == VSC_CHROMA_LEFT || d->chromaloc == VSC_CHROMA_TOP_LEFT || d->chromaloc == VSC_CHROMA_BOTTOM_LEFT) {
+                if (~d->chromaloc & 1) {// left
                     double offset = ((1 << d->vi.format.subSamplingW) - 1) / 2.0;
                     chroma_start_w += offset / (1 << d->vi.format.subSamplingW) - offset * chroma_real_w / d->dst_width;
                 }
@@ -3023,15 +3051,19 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
                 int chroma_dst_h = d->dst_height >> d->vi.format.subSamplingH;
                 double chroma_start_h = start_h / (1 << d->vi.format.subSamplingH);
                 double chroma_real_h = real_h / (1 << d->vi.format.subSamplingH);
-                if (d->chromaloc == VSC_CHROMA_TOP_LEFT || d->chromaloc == VSC_CHROMA_TOP) {
+                if (d->chromaloc & 2) {// top
                     double offset = ((1 << d->vi.format.subSamplingH) - 1) / 2.0;
                     chroma_start_h += offset / (1 << d->vi.format.subSamplingH) - offset * chroma_real_h / d->dst_height;
-                } else if (d->chromaloc == VSC_CHROMA_BOTTOM_LEFT || d->chromaloc == VSC_CHROMA_BOTTOM) {
+                } else if (d->chromaloc & 4) {// bottom
                     double offset = ((1 << d->vi.format.subSamplingH) - 1) / 2.0;
                     chroma_start_h -= offset / (1 << d->vi.format.subSamplingH) - offset * chroma_real_h / d->dst_height;
                 }
                 d->chroma_h = csr_weights(kernel_h, chroma_src_h, chroma_dst_h, chroma_start_h, chroma_real_h);
             }
+        }
+        
+        if (_MM_GET_ROUNDING_MODE() != _MM_ROUND_NEAREST) {
+            throw std::runtime_error("an incorrect processor rounding mode has been set");
         }
     } catch (const std::exception& e) {
         vsapi->mapSetError(out, ("Resize: "s + e.what()).c_str());
@@ -3625,7 +3657,7 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
             if (beta <= 0.0 || beta > 32.0) {
                 throw std::runtime_error("beta must be between 0 and 32");
             }
-            kernel_w = kernel_h = kernel_kaiser{taps, beta, bessel_i0(beta)};
+            kernel_w = kernel_h = kernel_kaiser{taps, beta, std::cyl_bessel_i(0.0, beta)};
         } else if (kernel == "gauss") {
             double p = vsapi->mapGetFloat(in, "b", 0, &err);
             if (err) {
@@ -3700,7 +3732,7 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
             if (err) {
                 throw std::runtime_error("the \"_ChromaLocation\" frame property is missing");
             }
-            if (d->chromaloc < VSC_CHROMA_LEFT || d->chromaloc > VSC_CHROMA_BOTTOM) {
+            if (d->chromaloc < 0 || d->chromaloc > 5) {
                 throw std::runtime_error("the \"_ChromaLocation\" frame property has an unsupported value");
             }
             
@@ -3709,7 +3741,7 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
                 int chroma_dst_w = d->dst_width >> d->vi->format.subSamplingW;
                 double chroma_start_w = start_w / (1 << d->vi->format.subSamplingW);
                 double chroma_real_w = real_w / (1 << d->vi->format.subSamplingW);
-                if (d->chromaloc == VSC_CHROMA_LEFT || d->chromaloc == VSC_CHROMA_TOP_LEFT || d->chromaloc == VSC_CHROMA_BOTTOM_LEFT) {
+                if (~d->chromaloc & 1) {// left
                     double offset = ((1 << d->vi->format.subSamplingW) - 1) / 2.0;
                     chroma_start_w += offset / (1 << d->vi->format.subSamplingW) - offset * chroma_real_w / d->vi->width;
                 }
@@ -3724,10 +3756,10 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
                 int chroma_dst_h = d->dst_height >> d->vi->format.subSamplingH;
                 double chroma_start_h = start_h / (1 << d->vi->format.subSamplingH);
                 double chroma_real_h = real_h / (1 << d->vi->format.subSamplingH);
-                if (d->chromaloc == VSC_CHROMA_TOP_LEFT || d->chromaloc == VSC_CHROMA_TOP) {
+                if (d->chromaloc & 2) {// top
                     double offset = ((1 << d->vi->format.subSamplingH) - 1) / 2.0;
                     chroma_start_h += offset / (1 << d->vi->format.subSamplingH) - offset * chroma_real_h / d->vi->height;
-                } else if (d->chromaloc == VSC_CHROMA_BOTTOM_LEFT || d->chromaloc == VSC_CHROMA_BOTTOM) {
+                } else if (d->chromaloc & 4) {// bottom
                     double offset = ((1 << d->vi->format.subSamplingH) - 1) / 2.0;
                     chroma_start_h -= offset / (1 << d->vi->format.subSamplingH) - offset * chroma_real_h / d->vi->height;
                 }
@@ -3919,9 +3951,71 @@ static __m256 simd_fcc_yuv2b_ps(__m256 y, __m256 u, __m256 v UNUSED) noexcept {
     return _mm256_fmadd_ps(u, _mm256_set1_ps(1.78F), y);
 }
 
-static void convert_shell_3x1_32(
+static void convert_shell_rgb2gray(
+    const uint8_t* VS_RESTRICT srcp0, const uint8_t* VS_RESTRICT srcp1, const uint8_t* VS_RESTRICT srcp2,
+    uint8_t* VS_RESTRICT dstp, matrix_func matrix, ptrdiff_t stride, int src_w, int src_h,
+    int bits UNUSED, bool range
+) noexcept {
+    __m256 v_low, v_high;
+    if (range) {
+        v_low = _mm256_setzero_ps();
+        v_high = _mm256_set1_ps(255.0F);
+    } else {
+        v_low = _mm256_set1_ps(16.0F);
+        v_high = _mm256_set1_ps(219.0F);
+    }
+    
+    for (int y = 0; y < src_h; y++) {
+        for (int x = 0; x < src_w; x += 8) {
+            __m256 pix0 = simd_bitdepth_epu8_ps(_mm_loadl_epi64((const __m128i*)(srcp0 + x)), v_low, v_high);
+            __m256 pix1 = simd_bitdepth_epu8_ps(_mm_loadl_epi64((const __m128i*)(srcp1 + x)), v_low, v_high);
+            __m256 pix2 = simd_bitdepth_epu8_ps(_mm_loadl_epi64((const __m128i*)(srcp2 + x)), v_low, v_high);
+            __m256 res = matrix(pix0, pix1, pix2);
+            _mm_stream_si64((__int64*)(dstp + x), _mm_cvtsi128_si64(simd_bitdepth_ps_epu8(res, v_high, v_low)));
+        }
+        srcp0 += stride;
+        srcp1 += stride;
+        srcp2 += stride;
+        dstp += stride;
+    }
+    _mm_sfence();
+}
+
+static void convert_shell_rgb2gray(
+    const uint16_t* VS_RESTRICT srcp0, const uint16_t* VS_RESTRICT srcp1, const uint16_t* VS_RESTRICT srcp2,
+    uint16_t* VS_RESTRICT dstp, matrix_func matrix, ptrdiff_t stride, int src_w, int src_h,
+    int bits, bool range
+) noexcept {
+    __m256i v_max = _mm256_set1_epi32((1 << bits) - 1);
+    __m256 v_low, v_high;
+    if (range) {
+        v_low = _mm256_setzero_ps();
+        v_high = _mm256_set1_ps(255 << (bits - 8));
+    } else {
+        v_low = _mm256_set1_ps(16 << (bits - 8));
+        v_high = _mm256_set1_ps(219 << (bits - 8));
+    }
+    
+    for (int y = 0; y < src_h; y++) {
+        for (int x = 0; x < src_w; x += 8) {
+            __m256 pix0 = simd_bitdepth_epu16_ps(_mm_load_si128((const __m128i*)(srcp0 + x)), v_low, v_high);
+            __m256 pix1 = simd_bitdepth_epu16_ps(_mm_load_si128((const __m128i*)(srcp1 + x)), v_low, v_high);
+            __m256 pix2 = simd_bitdepth_epu16_ps(_mm_load_si128((const __m128i*)(srcp2 + x)), v_low, v_high);
+            __m256 res = matrix(pix0, pix1, pix2);
+            _mm_stream_si128((__m128i*)(dstp + x), simd_bitdepth_ps_epu16(res, v_high, v_low, v_max));
+        }
+        srcp0 += stride;
+        srcp1 += stride;
+        srcp2 += stride;
+        dstp += stride;
+    }
+    _mm_sfence();
+}
+
+static void convert_shell_rgb2gray(
     const float* VS_RESTRICT srcp0, const float* VS_RESTRICT srcp1, const float* VS_RESTRICT srcp2,
-    float* VS_RESTRICT dstp, matrix_func matrix, ptrdiff_t stride, int src_w, int src_h
+    float* VS_RESTRICT dstp, matrix_func matrix, ptrdiff_t stride, int src_w, int src_h,
+    int bits UNUSED, bool range UNUSED
 ) noexcept {
     int tail = src_w % 8;
     int mod8_w = src_w - tail;
@@ -3954,10 +4048,94 @@ static void convert_shell_3x1_32(
     _mm_sfence();
 }
 
-static void convert_shell_3x3_32(
+static void convert_shell_rgb2yuv(
+    const uint8_t* VS_RESTRICT srcp0, const uint8_t* VS_RESTRICT srcp1, const uint8_t* VS_RESTRICT srcp2,
+    uint8_t* VS_RESTRICT dstp0, uint8_t* VS_RESTRICT dstp1, uint8_t* VS_RESTRICT dstp2,
+    matrix_func matrix0, matrix_func matrix1, matrix_func matrix2, ptrdiff_t stride, int src_w, int src_h,
+    int bits UNUSED, bool range
+) noexcept {
+    __m256 v_low_l, v_low_c, v_high_l, v_high_c;
+    if (range) {
+        v_low_l = _mm256_setzero_ps();
+        v_low_c = _mm256_set1_ps(128.0F);
+        v_high_l = _mm256_set1_ps(255.0F);
+        v_high_c = _mm256_set1_ps(256.0F);
+    } else {
+        v_low_l = _mm256_set1_ps(16.0F);
+        v_low_c = _mm256_set1_ps(128.0F);
+        v_high_l = _mm256_set1_ps(219.0F);
+        v_high_c = _mm256_set1_ps(224.0F);
+    }
+    
+    for (int y = 0; y < src_h; y++) {
+        for (int x = 0; x < src_w; x += 8) {
+            __m256 pix0 = simd_bitdepth_epu8_ps(_mm_loadl_epi64((const __m128i*)(srcp0 + x)), v_low_l, v_high_l);
+            __m256 pix1 = simd_bitdepth_epu8_ps(_mm_loadl_epi64((const __m128i*)(srcp1 + x)), v_low_l, v_high_l);
+            __m256 pix2 = simd_bitdepth_epu8_ps(_mm_loadl_epi64((const __m128i*)(srcp2 + x)), v_low_l, v_high_l);
+            __m256 res0 = matrix0(pix0, pix1, pix2);
+            __m256 res1 = matrix1(pix0, pix1, pix2);
+            __m256 res2 = matrix2(pix0, pix1, pix2);
+            _mm_stream_si64((__int64*)(dstp0 + x), _mm_cvtsi128_si64(simd_bitdepth_ps_epu8(res0, v_high_l, v_low_l)));
+            _mm_stream_si64((__int64*)(dstp1 + x), _mm_cvtsi128_si64(simd_bitdepth_ps_epu8(res1, v_high_c, v_low_c)));
+            _mm_stream_si64((__int64*)(dstp2 + x), _mm_cvtsi128_si64(simd_bitdepth_ps_epu8(res2, v_high_c, v_low_c)));
+        }
+        srcp0 += stride;
+        srcp1 += stride;
+        srcp2 += stride;
+        dstp0 += stride;
+        dstp1 += stride;
+        dstp2 += stride;
+    }
+    _mm_sfence();
+}
+
+static void convert_shell_rgb2yuv(
+    const uint16_t* VS_RESTRICT srcp0, const uint16_t* VS_RESTRICT srcp1, const uint16_t* VS_RESTRICT srcp2,
+    uint16_t* VS_RESTRICT dstp0, uint16_t* VS_RESTRICT dstp1, uint16_t* VS_RESTRICT dstp2,
+    matrix_func matrix0, matrix_func matrix1, matrix_func matrix2, ptrdiff_t stride, int src_w, int src_h,
+    int bits, bool range
+) noexcept {
+    __m256i v_max = _mm256_set1_epi32((1 << bits) - 1);
+    __m256 v_low_l, v_low_c, v_high_l, v_high_c;
+    if (range) {
+        v_low_l = _mm256_setzero_ps();
+        v_low_c = _mm256_set1_ps(128 << (bits - 8));
+        v_high_l = _mm256_set1_ps(255 << (bits - 8));
+        v_high_c = _mm256_set1_ps(256 << (bits - 8));
+    } else {
+        v_low_l = _mm256_set1_ps(16 << (bits - 8));
+        v_low_c = _mm256_set1_ps(128 << (bits - 8));
+        v_high_l = _mm256_set1_ps(219 << (bits - 8));
+        v_high_c = _mm256_set1_ps(224 << (bits - 8));
+    }
+    
+    for (int y = 0; y < src_h; y++) {
+        for (int x = 0; x < src_w; x += 8) {
+            __m256 pix0 = simd_bitdepth_epu16_ps(_mm_load_si128((const __m128i*)(srcp0 + x)), v_low_l, v_high_l);
+            __m256 pix1 = simd_bitdepth_epu16_ps(_mm_load_si128((const __m128i*)(srcp1 + x)), v_low_l, v_high_l);
+            __m256 pix2 = simd_bitdepth_epu16_ps(_mm_load_si128((const __m128i*)(srcp2 + x)), v_low_l, v_high_l);
+            __m256 res0 = matrix0(pix0, pix1, pix2);
+            __m256 res1 = matrix1(pix0, pix1, pix2);
+            __m256 res2 = matrix2(pix0, pix1, pix2);
+            _mm_stream_si128((__m128i*)(dstp0 + x), simd_bitdepth_ps_epu16(res0, v_high_l, v_low_l, v_max));
+            _mm_stream_si128((__m128i*)(dstp1 + x), simd_bitdepth_ps_epu16(res1, v_high_c, v_low_c, v_max));
+            _mm_stream_si128((__m128i*)(dstp2 + x), simd_bitdepth_ps_epu16(res2, v_high_c, v_low_c, v_max));
+        }
+        srcp0 += stride;
+        srcp1 += stride;
+        srcp2 += stride;
+        dstp0 += stride;
+        dstp1 += stride;
+        dstp2 += stride;
+    }
+    _mm_sfence();
+}
+
+static void convert_shell_rgb2yuv(
     const float* VS_RESTRICT srcp0, const float* VS_RESTRICT srcp1, const float* VS_RESTRICT srcp2,
     float* VS_RESTRICT dstp0, float* VS_RESTRICT dstp1, float* VS_RESTRICT dstp2,
-    matrix_func matrix0, matrix_func matrix1, matrix_func matrix2, ptrdiff_t stride, int src_w, int src_h
+    matrix_func matrix0, matrix_func matrix1, matrix_func matrix2, ptrdiff_t stride, int src_w, int src_h,
+    int bits UNUSED, bool range UNUSED
 ) noexcept {
     int tail = src_w % 8;
     int mod8_w = src_w - tail;
@@ -4000,7 +4178,137 @@ static void convert_shell_3x3_32(
     _mm_sfence();
 }
 
-static const VSFrame* VS_CC ConvertGetFrame_1x3_rgb(
+static void convert_shell_yuv2rgb(
+    const uint8_t* VS_RESTRICT srcp0, const uint8_t* VS_RESTRICT srcp1, const uint8_t* VS_RESTRICT srcp2,
+    uint8_t* VS_RESTRICT dstp0, uint8_t* VS_RESTRICT dstp1, uint8_t* VS_RESTRICT dstp2,
+    matrix_func matrix0, matrix_func matrix1, matrix_func matrix2, ptrdiff_t stride, int src_w, int src_h,
+    int bits UNUSED, bool range
+) noexcept {
+    __m256 v_low_l, v_low_c, v_high_l, v_high_c;
+    if (range) {
+        v_low_l = _mm256_setzero_ps();
+        v_low_c = _mm256_set1_ps(128.0F);
+        v_high_l = _mm256_set1_ps(255.0F);
+        v_high_c = _mm256_set1_ps(256.0F);
+    } else {
+        v_low_l = _mm256_set1_ps(16.0F);
+        v_low_c = _mm256_set1_ps(128.0F);
+        v_high_l = _mm256_set1_ps(219.0F);
+        v_high_c = _mm256_set1_ps(224.0F);
+    }
+    
+    for (int y = 0; y < src_h; y++) {
+        for (int x = 0; x < src_w; x += 8) {
+            __m256 pix0 = simd_bitdepth_epu8_ps(_mm_loadl_epi64((const __m128i*)(srcp0 + x)), v_low_l, v_high_l);
+            __m256 pix1 = simd_bitdepth_epu8_ps(_mm_loadl_epi64((const __m128i*)(srcp1 + x)), v_low_c, v_high_c);
+            __m256 pix2 = simd_bitdepth_epu8_ps(_mm_loadl_epi64((const __m128i*)(srcp2 + x)), v_low_c, v_high_c);
+            __m256 res0 = matrix0(pix0, pix1, pix2);
+            __m256 res1 = matrix1(pix0, pix1, pix2);
+            __m256 res2 = matrix2(pix0, pix1, pix2);
+            _mm_stream_si64((__int64*)(dstp0 + x), _mm_cvtsi128_si64(simd_bitdepth_ps_epu8(res0, v_high_l, v_low_l)));
+            _mm_stream_si64((__int64*)(dstp1 + x), _mm_cvtsi128_si64(simd_bitdepth_ps_epu8(res1, v_high_l, v_low_l)));
+            _mm_stream_si64((__int64*)(dstp2 + x), _mm_cvtsi128_si64(simd_bitdepth_ps_epu8(res2, v_high_l, v_low_l)));
+        }
+        srcp0 += stride;
+        srcp1 += stride;
+        srcp2 += stride;
+        dstp0 += stride;
+        dstp1 += stride;
+        dstp2 += stride;
+    }
+    _mm_sfence();
+}
+
+static void convert_shell_yuv2rgb(
+    const uint16_t* VS_RESTRICT srcp0, const uint16_t* VS_RESTRICT srcp1, const uint16_t* VS_RESTRICT srcp2,
+    uint16_t* VS_RESTRICT dstp0, uint16_t* VS_RESTRICT dstp1, uint16_t* VS_RESTRICT dstp2,
+    matrix_func matrix0, matrix_func matrix1, matrix_func matrix2, ptrdiff_t stride, int src_w, int src_h,
+    int bits, bool range
+) noexcept {
+    __m256i v_max = _mm256_set1_epi32((1 << bits) - 1);
+    __m256 v_low_l, v_low_c, v_high_l, v_high_c;
+    if (range) {
+        v_low_l = _mm256_setzero_ps();
+        v_low_c = _mm256_set1_ps(128 << (bits - 8));
+        v_high_l = _mm256_set1_ps(255 << (bits - 8));
+        v_high_c = _mm256_set1_ps(256 << (bits - 8));
+    } else {
+        v_low_l = _mm256_set1_ps(16 << (bits - 8));
+        v_low_c = _mm256_set1_ps(128 << (bits - 8));
+        v_high_l = _mm256_set1_ps(219 << (bits - 8));
+        v_high_c = _mm256_set1_ps(224 << (bits - 8));
+    }
+    
+    for (int y = 0; y < src_h; y++) {
+        for (int x = 0; x < src_w; x += 8) {
+            __m256 pix0 = simd_bitdepth_epu16_ps(_mm_load_si128((const __m128i*)(srcp0 + x)), v_low_l, v_high_l);
+            __m256 pix1 = simd_bitdepth_epu16_ps(_mm_load_si128((const __m128i*)(srcp1 + x)), v_low_c, v_high_c);
+            __m256 pix2 = simd_bitdepth_epu16_ps(_mm_load_si128((const __m128i*)(srcp2 + x)), v_low_c, v_high_c);
+            __m256 res0 = matrix0(pix0, pix1, pix2);
+            __m256 res1 = matrix1(pix0, pix1, pix2);
+            __m256 res2 = matrix2(pix0, pix1, pix2);
+            _mm_stream_si128((__m128i*)(dstp0 + x), simd_bitdepth_ps_epu16(res0, v_high_l, v_low_l, v_max));
+            _mm_stream_si128((__m128i*)(dstp1 + x), simd_bitdepth_ps_epu16(res1, v_high_l, v_low_l, v_max));
+            _mm_stream_si128((__m128i*)(dstp2 + x), simd_bitdepth_ps_epu16(res2, v_high_l, v_low_l, v_max));
+        }
+        srcp0 += stride;
+        srcp1 += stride;
+        srcp2 += stride;
+        dstp0 += stride;
+        dstp1 += stride;
+        dstp2 += stride;
+    }
+    _mm_sfence();
+}
+
+static void convert_shell_yuv2rgb(
+    const float* VS_RESTRICT srcp0, const float* VS_RESTRICT srcp1, const float* VS_RESTRICT srcp2,
+    float* VS_RESTRICT dstp0, float* VS_RESTRICT dstp1, float* VS_RESTRICT dstp2,
+    matrix_func matrix0, matrix_func matrix1, matrix_func matrix2, ptrdiff_t stride, int src_w, int src_h,
+    int bits UNUSED, bool range UNUSED
+) noexcept {
+    int tail = src_w % 8;
+    int mod8_w = src_w - tail;
+    
+    int32_t mask_arr[8] = {0};
+    for (int i = 0; i < tail; i++) mask_arr[i] = -1;
+    __m256i tail_mask = _mm256_loadu_si256((const __m256i*)mask_arr);
+    
+    for (int y = 0; y < src_h; y++) {
+        int x = 0;
+        for (; x < mod8_w; x += 8) {
+            __m256 pix0 = _mm256_load_ps(srcp0 + x);
+            __m256 pix1 = _mm256_load_ps(srcp1 + x);
+            __m256 pix2 = _mm256_load_ps(srcp2 + x);
+            __m256 res0 = matrix0(pix0, pix1, pix2);
+            __m256 res1 = matrix1(pix0, pix1, pix2);
+            __m256 res2 = matrix2(pix0, pix1, pix2);
+            _mm256_stream_ps(dstp0 + x, res0);
+            _mm256_stream_ps(dstp1 + x, res1);
+            _mm256_stream_ps(dstp2 + x, res2);
+        }
+        if (tail) {
+            __m256 pix0 = _mm256_maskload_ps(srcp0 + x, tail_mask);
+            __m256 pix1 = _mm256_maskload_ps(srcp1 + x, tail_mask);
+            __m256 pix2 = _mm256_maskload_ps(srcp2 + x, tail_mask);
+            __m256 res0 = matrix0(pix0, pix1, pix2);
+            __m256 res1 = matrix1(pix0, pix1, pix2);
+            __m256 res2 = matrix2(pix0, pix1, pix2);
+            _mm256_stream_ps(dstp0 + x, res0);
+            _mm256_stream_ps(dstp1 + x, res1);
+            _mm256_stream_ps(dstp2 + x, res2);
+        }
+        srcp0 += stride;
+        srcp1 += stride;
+        srcp2 += stride;
+        dstp0 += stride;
+        dstp1 += stride;
+        dstp2 += stride;
+    }
+    _mm_sfence();
+}
+
+static const VSFrame* VS_CC ConvertGetFrame_gray2rgb(
     int n, int activationReason, void* instanceData, void** frameData UNUSED,
     VSFrameContext* frameCtx, VSCore* core, const VSAPI* vsapi
 ) {
@@ -4021,7 +4329,8 @@ static const VSFrame* VS_CC ConvertGetFrame_1x3_rgb(
     return nullptr;
 }
 
-static const VSFrame* VS_CC ConvertGetFrame_1x3_yuv(
+template<typename T>
+static const VSFrame* VS_CC ConvertGetFrame_gray2yuv(
     int n, int activationReason, void* instanceData, void** frameData UNUSED,
     VSFrameContext* frameCtx, VSCore* core, const VSAPI* vsapi
 ) {
@@ -4035,19 +4344,21 @@ static const VSFrame* VS_CC ConvertGetFrame_1x3_yuv(
         const int src_planes[] = {0, 1, 2};
         const VSFrame* src_frames[] = {src, nullptr, nullptr};
         VSFrame* dst = vsapi->newVideoFrame2(&d->vi.format, d->vi.width, d->vi.height, src_frames, src_planes, src, core);
-        float* dstp1 = (float*)vsapi->getWritePtr(dst, 1);
-        float* dstp2 = (float*)vsapi->getWritePtr(dst, 2);
-        ptrdiff_t dst_stride = vsapi->getStride(dst, 1) / sizeof(float);
+        T* dstp1 = (T*)vsapi->getWritePtr(dst, 1);
+        T* dstp2 = (T*)vsapi->getWritePtr(dst, 2);
+        ptrdiff_t dst_stride = vsapi->getStride(dst, 1) / sizeof(T);
         int dst_h = vsapi->getFrameHeight(dst, 1);
-        std::fill_n(dstp1, dst_stride * dst_h, 0.0F);
-        std::fill_n(dstp2, dst_stride * dst_h, 0.0F);
+        int filler = (d->vi.format.sampleType == stInteger) ? (128 << (d->vi.format.bitsPerSample - 8)) : 0;
+        std::fill_n(dstp1, dst_stride * dst_h, (T)filler);
+        std::fill_n(dstp2, dst_stride * dst_h, (T)filler);
         vsapi->freeFrame(src);
         return dst;
     }
     return nullptr;
 }
 
-static const VSFrame* VS_CC ConvertGetFrame_3x1(
+template<typename T>
+static const VSFrame* VS_CC ConvertGetFrame_rgb2gray(
     int n, int activationReason, void* instanceData, void** frameData UNUSED,
     VSFrameContext* frameCtx, VSCore* core, const VSAPI* vsapi
 ) {
@@ -4058,10 +4369,21 @@ static const VSFrame* VS_CC ConvertGetFrame_3x1(
     } else if (activationReason == arAllFramesReady) {
         matrix_func matrix = d->matrix0;
         const VSFrame* src = vsapi->getFrameFilter(n, d->node, frameCtx);
+        const VSMap* props = vsapi->getFramePropertiesRO(src);
+        int err;
+        int range = vsapi->mapGetIntSaturated(props, "_Range", 0, &err);
+        if (err && d->vi.format.sampleType == stInteger) {
+            vsapi->setFilterError("Convert: the \"_Range\" frame property is missing", frameCtx);
+            vsapi->freeFrame(src);
+            return nullptr;
+        }
+        if (range & -2) {
+            vsapi->setFilterError("Convert: the \"_Range\" frame property has an unsupported value", frameCtx);
+            vsapi->freeFrame(src);
+            return nullptr;
+        }
         
         if (!matrix) {
-            const VSMap* props = vsapi->getFramePropertiesRO(src);
-            int err;
             int coef = vsapi->mapGetIntSaturated(props, "_Matrix", 0, &err);
             if (err) {
                 vsapi->setFilterError("Convert: the \"_Matrix\" frame property is missing, set \"matrix\" explicitly", frameCtx);
@@ -4094,12 +4416,13 @@ static const VSFrame* VS_CC ConvertGetFrame_3x1(
         
         VSFrame* dst = vsapi->newVideoFrame(&d->vi.format, d->vi.width, d->vi.height, src, core);
         
-        const float* srcp0 = (const float*)vsapi->getReadPtr(src, 0);
-        const float* srcp1 = (const float*)vsapi->getReadPtr(src, 1);
-        const float* srcp2 = (const float*)vsapi->getReadPtr(src, 2);
-        ptrdiff_t src_stride = vsapi->getStride(src, 0) / sizeof(float);
-        float* dstp = (float*)vsapi->getWritePtr(dst, 0);
-        convert_shell_3x1_32(srcp0, srcp1, srcp2, dstp, matrix, src_stride, d->vi.width, d->vi.height);
+        const T* srcp0 = (const T*)vsapi->getReadPtr(src, 0);
+        const T* srcp1 = (const T*)vsapi->getReadPtr(src, 1);
+        const T* srcp2 = (const T*)vsapi->getReadPtr(src, 2);
+        ptrdiff_t src_stride = vsapi->getStride(src, 0) / sizeof(T);
+        T* dstp = (T*)vsapi->getWritePtr(dst, 0);
+        int bits = d->vi.format.bitsPerSample;
+        convert_shell_rgb2gray(srcp0, srcp1, srcp2, dstp, matrix, src_stride, d->vi.width, d->vi.height, bits, range);
         
         vsapi->freeFrame(src);
         return dst;
@@ -4107,7 +4430,8 @@ static const VSFrame* VS_CC ConvertGetFrame_3x1(
     return nullptr;
 }
 
-static const VSFrame* VS_CC ConvertGetFrame_3x3(
+template<typename T>
+static const VSFrame* VS_CC ConvertGetFrame_rgb2yuv(
     int n, int activationReason, void* instanceData, void** frameData UNUSED,
     VSFrameContext* frameCtx, VSCore* core, const VSAPI* vsapi
 ) {
@@ -4120,11 +4444,21 @@ static const VSFrame* VS_CC ConvertGetFrame_3x3(
         matrix_func matrix1 = d->matrix1;
         matrix_func matrix2 = d->matrix2;
         const VSFrame* src = vsapi->getFrameFilter(n, d->node, frameCtx);
+        const VSMap* props = vsapi->getFramePropertiesRO(src);
+        int err;
+        int range = vsapi->mapGetIntSaturated(props, "_Range", 0, &err);
+        if (err && d->vi.format.sampleType == stInteger) {
+            vsapi->setFilterError("Convert: the \"_Range\" frame property is missing", frameCtx);
+            vsapi->freeFrame(src);
+            return nullptr;
+        }
+        if (range & -2) {
+            vsapi->setFilterError("Convert: the \"_Range\" frame property has an unsupported value", frameCtx);
+            vsapi->freeFrame(src);
+            return nullptr;
+        }
         
-        if (!matrix0 || !matrix1 || !matrix2) {
-            const VSVideoFormat* fi = vsapi->getVideoFrameFormat(src);
-            const VSMap* props = vsapi->getFramePropertiesRO(src);
-            int err;
+        if (!matrix0) {
             int coef = vsapi->mapGetIntSaturated(props, "_Matrix", 0, &err);
             if (err) {
                 vsapi->setFilterError("Convert: the \"_Matrix\" frame property is missing, set \"matrix\" explicitly", frameCtx);
@@ -4133,60 +4467,30 @@ static const VSFrame* VS_CC ConvertGetFrame_3x3(
             }
             switch (coef) {
             case VSC_MATRIX_BT709:
-                if (fi->colorFamily == cfRGB) {
-                    matrix0 = simd_bt709_rgb2y_ps;
-                    matrix1 = simd_bt709_rgb2u_ps;
-                    matrix2 = simd_bt709_rgb2v_ps;
-                } else {
-                    matrix0 = simd_bt709_yuv2r_ps;
-                    matrix1 = simd_bt709_yuv2g_ps;
-                    matrix2 = simd_bt709_yuv2b_ps;
-                }
+                matrix0 = simd_bt709_rgb2y_ps;
+                matrix1 = simd_bt709_rgb2u_ps;
+                matrix2 = simd_bt709_rgb2v_ps;
                 break;
             case VSC_MATRIX_FCC:
-                if (fi->colorFamily == cfRGB) {
-                    matrix0 = simd_fcc_rgb2y_ps;
-                    matrix1 = simd_fcc_rgb2u_ps;
-                    matrix2 = simd_fcc_rgb2v_ps;
-                } else {
-                    matrix0 = simd_fcc_yuv2r_ps;
-                    matrix1 = simd_fcc_yuv2g_ps;
-                    matrix2 = simd_fcc_yuv2b_ps;
-                }
+                matrix0 = simd_fcc_rgb2y_ps;
+                matrix1 = simd_fcc_rgb2u_ps;
+                matrix2 = simd_fcc_rgb2v_ps;
                 break;
             case VSC_MATRIX_BT470_BG:
             case VSC_MATRIX_ST170_M:
-                if (fi->colorFamily == cfRGB) {
-                    matrix0 = simd_bt601_rgb2y_ps;
-                    matrix1 = simd_bt601_rgb2u_ps;
-                    matrix2 = simd_bt601_rgb2v_ps;
-                } else {
-                    matrix0 = simd_bt601_yuv2r_ps;
-                    matrix1 = simd_bt601_yuv2g_ps;
-                    matrix2 = simd_bt601_yuv2b_ps;
-                }
+                matrix0 = simd_bt601_rgb2y_ps;
+                matrix1 = simd_bt601_rgb2u_ps;
+                matrix2 = simd_bt601_rgb2v_ps;
                 break;
             case VSC_MATRIX_ST240_M:
-                if (fi->colorFamily == cfRGB) {
-                    matrix0 = simd_smpte240m_rgb2y_ps;
-                    matrix1 = simd_smpte240m_rgb2u_ps;
-                    matrix2 = simd_smpte240m_rgb2v_ps;
-                } else {
-                    matrix0 = simd_smpte240m_yuv2r_ps;
-                    matrix1 = simd_smpte240m_yuv2g_ps;
-                    matrix2 = simd_smpte240m_yuv2b_ps;
-                }
+                matrix0 = simd_smpte240m_rgb2y_ps;
+                matrix1 = simd_smpte240m_rgb2u_ps;
+                matrix2 = simd_smpte240m_rgb2v_ps;
                 break;
             case VSC_MATRIX_BT2020_NCL:
-                if (fi->colorFamily == cfRGB) {
-                    matrix0 = simd_bt2020_rgb2y_ps;
-                    matrix1 = simd_bt2020_rgb2u_ps;
-                    matrix2 = simd_bt2020_rgb2v_ps;
-                } else {
-                    matrix0 = simd_bt2020_yuv2r_ps;
-                    matrix1 = simd_bt2020_yuv2g_ps;
-                    matrix2 = simd_bt2020_yuv2b_ps;
-                }
+                matrix0 = simd_bt2020_rgb2y_ps;
+                matrix1 = simd_bt2020_rgb2u_ps;
+                matrix2 = simd_bt2020_rgb2v_ps;
                 break;
             default:
                 vsapi->setFilterError("Convert: the \"_Matrix\" frame property has an unsupported value, set \"matrix\" explicitly", frameCtx);
@@ -4197,16 +4501,107 @@ static const VSFrame* VS_CC ConvertGetFrame_3x3(
         
         VSFrame* dst = vsapi->newVideoFrame(&d->vi.format, d->vi.width, d->vi.height, src, core);
         
-        const float* srcp0 = (const float*)vsapi->getReadPtr(src, 0);
-        const float* srcp1 = (const float*)vsapi->getReadPtr(src, 1);
-        const float* srcp2 = (const float*)vsapi->getReadPtr(src, 2);
-        ptrdiff_t src_stride = vsapi->getStride(src, 0) / sizeof(float);
-        float* dstp0 = (float*)vsapi->getWritePtr(dst, 0);
-        float* dstp1 = (float*)vsapi->getWritePtr(dst, 1);
-        float* dstp2 = (float*)vsapi->getWritePtr(dst, 2);
-        convert_shell_3x3_32(
+        const T* srcp0 = (const T*)vsapi->getReadPtr(src, 0);
+        const T* srcp1 = (const T*)vsapi->getReadPtr(src, 1);
+        const T* srcp2 = (const T*)vsapi->getReadPtr(src, 2);
+        ptrdiff_t src_stride = vsapi->getStride(src, 0) / sizeof(T);
+        T* dstp0 = (T*)vsapi->getWritePtr(dst, 0);
+        T* dstp1 = (T*)vsapi->getWritePtr(dst, 1);
+        T* dstp2 = (T*)vsapi->getWritePtr(dst, 2);
+        int bits = d->vi.format.bitsPerSample;
+        convert_shell_rgb2yuv(
             srcp0, srcp1, srcp2, dstp0, dstp1, dstp2, matrix0, matrix1, matrix2,
-            src_stride, d->vi.width, d->vi.height
+            src_stride, d->vi.width, d->vi.height, bits, range
+        );
+        
+        vsapi->freeFrame(src);
+        return dst;
+    }
+    return nullptr;
+}
+
+template<typename T>
+static const VSFrame* VS_CC ConvertGetFrame_yuv2rgb(
+    int n, int activationReason, void* instanceData, void** frameData UNUSED,
+    VSFrameContext* frameCtx, VSCore* core, const VSAPI* vsapi
+) {
+    ConvertData* d = (ConvertData*)instanceData;
+    
+    if (activationReason == arInitial) {
+        vsapi->requestFrameFilter(n, d->node, frameCtx);
+    } else if (activationReason == arAllFramesReady) {
+        matrix_func matrix0 = d->matrix0;
+        matrix_func matrix1 = d->matrix1;
+        matrix_func matrix2 = d->matrix2;
+        const VSFrame* src = vsapi->getFrameFilter(n, d->node, frameCtx);
+        const VSMap* props = vsapi->getFramePropertiesRO(src);
+        int err;
+        int range = vsapi->mapGetIntSaturated(props, "_Range", 0, &err);
+        if (err && d->vi.format.sampleType == stInteger) {
+            vsapi->setFilterError("Convert: the \"_Range\" frame property is missing", frameCtx);
+            vsapi->freeFrame(src);
+            return nullptr;
+        }
+        if (range & -2) {
+            vsapi->setFilterError("Convert: the \"_Range\" frame property has an unsupported value", frameCtx);
+            vsapi->freeFrame(src);
+            return nullptr;
+        }
+        
+        if (!matrix0) {
+            int coef = vsapi->mapGetIntSaturated(props, "_Matrix", 0, &err);
+            if (err) {
+                vsapi->setFilterError("Convert: the \"_Matrix\" frame property is missing, set \"matrix\" explicitly", frameCtx);
+                vsapi->freeFrame(src);
+                return nullptr;
+            }
+            switch (coef) {
+            case VSC_MATRIX_BT709:
+                matrix0 = simd_bt709_yuv2r_ps;
+                matrix1 = simd_bt709_yuv2g_ps;
+                matrix2 = simd_bt709_yuv2b_ps;
+                break;
+            case VSC_MATRIX_FCC:
+                matrix0 = simd_fcc_yuv2r_ps;
+                matrix1 = simd_fcc_yuv2g_ps;
+                matrix2 = simd_fcc_yuv2b_ps;
+                break;
+            case VSC_MATRIX_BT470_BG:
+            case VSC_MATRIX_ST170_M:
+                matrix0 = simd_bt601_yuv2r_ps;
+                matrix1 = simd_bt601_yuv2g_ps;
+                matrix2 = simd_bt601_yuv2b_ps;
+                break;
+            case VSC_MATRIX_ST240_M:
+                matrix0 = simd_smpte240m_yuv2r_ps;
+                matrix1 = simd_smpte240m_yuv2g_ps;
+                matrix2 = simd_smpte240m_yuv2b_ps;
+                break;
+            case VSC_MATRIX_BT2020_NCL:
+                matrix0 = simd_bt2020_yuv2r_ps;
+                matrix1 = simd_bt2020_yuv2g_ps;
+                matrix2 = simd_bt2020_yuv2b_ps;
+                break;
+            default:
+                vsapi->setFilterError("Convert: the \"_Matrix\" frame property has an unsupported value, set \"matrix\" explicitly", frameCtx);
+                vsapi->freeFrame(src);
+                return nullptr;
+            }
+        }
+        
+        VSFrame* dst = vsapi->newVideoFrame(&d->vi.format, d->vi.width, d->vi.height, src, core);
+        
+        const T* srcp0 = (const T*)vsapi->getReadPtr(src, 0);
+        const T* srcp1 = (const T*)vsapi->getReadPtr(src, 1);
+        const T* srcp2 = (const T*)vsapi->getReadPtr(src, 2);
+        ptrdiff_t src_stride = vsapi->getStride(src, 0) / sizeof(T);
+        T* dstp0 = (T*)vsapi->getWritePtr(dst, 0);
+        T* dstp1 = (T*)vsapi->getWritePtr(dst, 1);
+        T* dstp2 = (T*)vsapi->getWritePtr(dst, 2);
+        int bits = d->vi.format.bitsPerSample;
+        convert_shell_yuv2rgb(
+            srcp0, srcp1, srcp2, dstp0, dstp1, dstp2, matrix0, matrix1, matrix2,
+            src_stride, d->vi.width, d->vi.height, bits, range
         );
         
         vsapi->freeFrame(src);
@@ -4222,48 +4617,87 @@ static void VS_CC ConvertCreate(
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->vi = *vsapi->getVideoInfo(d->node);
     
-    if (!is_correct_format_32(&d->vi)) {
-        vsapi->mapSetError(out, "Convert: only constant format 32bit float input supported");
+    if (!is_correct_format(&d->vi)) {
+        vsapi->mapSetError(out, "Convert: only constant format 8-16bit integer or 32bit float input supported");
         return;
     }
     
-    int color_family = vsapi->mapGetIntSaturated(in, "color_family", 0, nullptr);
+    uint32_t dst_format_id = (uint32_t)vsapi->mapGetInt(in, "format", 0, nullptr);
     
-    if (color_family == d->vi.format.colorFamily) {
+    VSVideoFormat dst_format;
+    int err = vsapi->getVideoFormatByID(&dst_format, dst_format_id, core);
+    if (!err || !dst_format_id || !is_supported_format(dst_format)) {
+        vsapi->mapSetError(out, "Convert: invalid format specified");
+        return;
+    }
+    
+    if (dst_format.bitsPerSample != d->vi.format.bitsPerSample) {
+        vsapi->mapSetError(out, "Convert: the bitdepth of the target clip must match the source clip");
+        return;
+    }
+    
+    if (vsh::isSameVideoPresetFormat(dst_format_id, &d->vi.format, core, vsapi)) {
         vsapi->mapSetNode(out, "clip", d->node, maReplace);
         return;
     }
     
-    if ((d->vi.format.subSamplingW || d->vi.format.subSamplingH) && color_family != cfGray) {
-        vsapi->mapSetError(out, "Convert: chroma with subsampling is not yet supported");
+    if (
+        ((d->vi.format.subSamplingW || d->vi.format.subSamplingH) && dst_format.colorFamily != cfGray) ||
+        ((dst_format.subSamplingW || dst_format.subSamplingH) && d->vi.format.colorFamily != cfGray)
+    ) {
+        vsapi->mapSetError(out, "Convert: chroma subsampling is currently supported only for input or output in GRAY");
+        return;
+    }
+    
+    if (d->vi.format.colorFamily == dst_format.colorFamily) {
+        vsapi->mapSetError(out, "Convert: conversion within the same color family is not yet supported");
         return;
     }
     
     VSFilterGetFrame GetFrame;
-    if (color_family == cfRGB) {
-        GetFrame = (d->vi.format.colorFamily == cfYUV) ? ConvertGetFrame_3x3 : ConvertGetFrame_1x3_rgb;
-        d->vi.format.colorFamily = cfRGB;
-        d->vi.format.subSamplingW = 0;
-        d->vi.format.subSamplingH = 0;
-        d->vi.format.numPlanes = 3;
-    } else if (color_family == cfYUV) {
-        GetFrame = (d->vi.format.colorFamily == cfRGB) ? ConvertGetFrame_3x3 : ConvertGetFrame_1x3_yuv;
-        d->vi.format.colorFamily = cfYUV;
-        d->vi.format.subSamplingW = 0;
-        d->vi.format.subSamplingH = 0;
-        d->vi.format.numPlanes = 3;
-    } else if (color_family == cfGray) {
-        GetFrame = (d->vi.format.colorFamily == cfRGB) ? ConvertGetFrame_3x1 : ConvertGetFrame_1x3_rgb;
-        d->vi.format.colorFamily = cfGray;
-        d->vi.format.subSamplingW = 0;
-        d->vi.format.subSamplingH = 0;
-        d->vi.format.numPlanes = 1;
-    } else {
+    switch (dst_format.colorFamily) {
+    case cfRGB:
+        if (d->vi.format.colorFamily == cfYUV) {
+            switch (d->vi.format.bytesPerSample) {
+            case 1: GetFrame = ConvertGetFrame_yuv2rgb<uint8_t>; break;
+            case 2: GetFrame = ConvertGetFrame_yuv2rgb<uint16_t>; break;
+            default: GetFrame = ConvertGetFrame_yuv2rgb<float>; break;
+            }
+        } else {
+            GetFrame = ConvertGetFrame_gray2rgb;
+        }
+        break;
+    case cfYUV:
+        if (d->vi.format.colorFamily == cfRGB) {
+            switch (d->vi.format.bytesPerSample) {
+            case 1: GetFrame = ConvertGetFrame_rgb2yuv<uint8_t>; break;
+            case 2: GetFrame = ConvertGetFrame_rgb2yuv<uint16_t>; break;
+            default: GetFrame = ConvertGetFrame_rgb2yuv<float>; break;
+            }
+        } else {
+            switch (d->vi.format.bytesPerSample) {
+            case 1: GetFrame = ConvertGetFrame_gray2yuv<uint8_t>; break;
+            case 2: GetFrame = ConvertGetFrame_gray2yuv<uint16_t>; break;
+            default: GetFrame = ConvertGetFrame_gray2yuv<float>; break;
+            }
+        }
+        break;
+    case cfGray:
+        if (d->vi.format.colorFamily == cfRGB) {
+            switch (d->vi.format.bytesPerSample) {
+            case 1: GetFrame = ConvertGetFrame_rgb2gray<uint8_t>; break;
+            case 2: GetFrame = ConvertGetFrame_rgb2gray<uint16_t>; break;
+            default: GetFrame = ConvertGetFrame_rgb2gray<float>; break;
+            }
+        } else {
+            GetFrame = ConvertGetFrame_gray2rgb;
+        }
+        break;
+    default:
         vsapi->mapSetError(out, "Convert: invalid color family specified");
         return;
     }
     
-    int err;
     int coef = vsapi->mapGetIntSaturated(in, "matrix", 0, &err);
     if (err) {
         d->matrix0 = nullptr;
@@ -4272,7 +4706,7 @@ static void VS_CC ConvertCreate(
     } else {
         switch (coef) {
         case VSC_MATRIX_BT709:
-            if (color_family != cfRGB) {
+            if (d->vi.format.colorFamily == cfRGB) {
                 d->matrix0 = simd_bt709_rgb2y_ps;
                 d->matrix1 = simd_bt709_rgb2u_ps;
                 d->matrix2 = simd_bt709_rgb2v_ps;
@@ -4283,7 +4717,7 @@ static void VS_CC ConvertCreate(
             }
             break;
         case VSC_MATRIX_FCC:
-            if (color_family != cfRGB) {
+            if (d->vi.format.colorFamily == cfRGB) {
                 d->matrix0 = simd_fcc_rgb2y_ps;
                 d->matrix1 = simd_fcc_rgb2u_ps;
                 d->matrix2 = simd_fcc_rgb2v_ps;
@@ -4295,7 +4729,7 @@ static void VS_CC ConvertCreate(
             break;
         case VSC_MATRIX_BT470_BG:
         case VSC_MATRIX_ST170_M:
-            if (color_family != cfRGB) {
+            if (d->vi.format.colorFamily == cfRGB) {
                 d->matrix0 = simd_bt601_rgb2y_ps;
                 d->matrix1 = simd_bt601_rgb2u_ps;
                 d->matrix2 = simd_bt601_rgb2v_ps;
@@ -4306,7 +4740,7 @@ static void VS_CC ConvertCreate(
             }
             break;
         case VSC_MATRIX_ST240_M:
-            if (color_family != cfRGB) {
+            if (d->vi.format.colorFamily == cfRGB) {
                 d->matrix0 = simd_smpte240m_rgb2y_ps;
                 d->matrix1 = simd_smpte240m_rgb2u_ps;
                 d->matrix2 = simd_smpte240m_rgb2v_ps;
@@ -4317,7 +4751,7 @@ static void VS_CC ConvertCreate(
             }
             break;
         case VSC_MATRIX_BT2020_NCL:
-            if (color_family != cfRGB) {
+            if (d->vi.format.colorFamily == cfRGB) {
                 d->matrix0 = simd_bt2020_rgb2y_ps;
                 d->matrix1 = simd_bt2020_rgb2u_ps;
                 d->matrix2 = simd_bt2020_rgb2v_ps;
@@ -4328,10 +4762,12 @@ static void VS_CC ConvertCreate(
             }
             break;
         default:
-            vsapi->mapSetError(out, "Convert: invalid matrix specified");
+            vsapi->mapSetError(out, "Convert: unsupported matrix specified");
             return;
         }
     }
+    
+    d->vi.format = dst_format;
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
     vsapi->createVideoFilter(out, "Convert", &d->vi, GetFrame, FilterFree<ConvertData>, fmParallel, deps, 1, d.get(), core);
@@ -4357,19 +4793,19 @@ public:
     ~MeanData() { vsapi->freeNode(node); }
 };
 
-static inline uint64_t simd_sum_epu64(__m256i a) noexcept {
+static inline uint64_t simd_hsum_epu64(__m256i a) noexcept {
     a = _mm256_add_epi64(a, _mm256_permute4x64_epi64(a, 0x4E));
     a = _mm256_add_epi64(a, _mm256_shuffle_epi32(a, _MM_SHUFFLE(1, 0, 3, 2)));
     return (uint64_t)_mm256_extract_epi64(a, 0);
 }
 
-static inline double simd_sum_pd(__m256d a) noexcept {
+static inline double simd_hsum_pd(__m256d a) noexcept {
     a = _mm256_add_pd(a, _mm256_permute4x64_pd(a, 0x4E));
     a = _mm256_add_pd(a, _mm256_castsi256_pd(_mm256_shuffle_epi32(_mm256_castpd_si256(a), _MM_SHUFFLE(1, 0, 3, 2))));
     return _mm256_cvtsd_f64(a);
 }
 
-static inline int simd_min_epu8(__m256i a) noexcept {
+static inline int simd_hmin_epu8(__m256i a) noexcept {
     a = _mm256_min_epu8(a, _mm256_permute4x64_epi64(a, 0x4E));
     a = _mm256_min_epu8(a, _mm256_shuffle_epi32(a, _MM_SHUFFLE(1, 0, 3, 2)));
     a = _mm256_min_epu8(a, _mm256_shuffle_epi32(a, _MM_SHUFFLE(0, 3, 2, 1)));
@@ -4379,7 +4815,7 @@ static inline int simd_min_epu8(__m256i a) noexcept {
     return _mm256_cvtsi256_si32(a);
 }
 
-static inline int simd_max_epu8(__m256i a) noexcept {
+static inline int simd_hmax_epu8(__m256i a) noexcept {
     a = _mm256_max_epu8(a, _mm256_permute4x64_epi64(a, 0x4E));
     a = _mm256_max_epu8(a, _mm256_shuffle_epi32(a, _MM_SHUFFLE(1, 0, 3, 2)));
     a = _mm256_max_epu8(a, _mm256_shuffle_epi32(a, _MM_SHUFFLE(0, 3, 2, 1)));
@@ -4389,7 +4825,7 @@ static inline int simd_max_epu8(__m256i a) noexcept {
     return _mm256_cvtsi256_si32(a);
 }
 
-static inline int simd_min_epu16(__m256i a) noexcept {
+static inline int simd_hmin_epu16(__m256i a) noexcept {
     a = _mm256_min_epu16(a, _mm256_permute4x64_epi64(a, 0x4E));
     a = _mm256_min_epu16(a, _mm256_shuffle_epi32(a, _MM_SHUFFLE(1, 0, 3, 2)));
     a = _mm256_min_epu16(a, _mm256_shuffle_epi32(a, _MM_SHUFFLE(0, 3, 2, 1)));
@@ -4398,7 +4834,7 @@ static inline int simd_min_epu16(__m256i a) noexcept {
     return _mm256_cvtsi256_si32(a);
 }
 
-static inline int simd_max_epu16(__m256i a) noexcept {
+static inline int simd_hmax_epu16(__m256i a) noexcept {
     a = _mm256_max_epu16(a, _mm256_permute4x64_epi64(a, 0x4E));
     a = _mm256_max_epu16(a, _mm256_shuffle_epi32(a, _MM_SHUFFLE(1, 0, 3, 2)));
     a = _mm256_max_epu16(a, _mm256_shuffle_epi32(a, _MM_SHUFFLE(0, 3, 2, 1)));
@@ -4407,41 +4843,41 @@ static inline int simd_max_epu16(__m256i a) noexcept {
     return _mm256_cvtsi256_si32(a);
 }
 
-static inline uint32_t simd_min_epu32(__m256i a) noexcept {
+static inline uint32_t simd_hmin_epu32(__m256i a) noexcept {
     a = _mm256_min_epu32(a, _mm256_permute4x64_epi64(a, 0x4E));
     a = _mm256_min_epu32(a, _mm256_shuffle_epi32(a, _MM_SHUFFLE(1, 0, 3, 2)));
     a = _mm256_min_epu32(a, _mm256_shuffle_epi32(a, _MM_SHUFFLE(0, 3, 2, 1)));
     return (uint32_t)_mm256_cvtsi256_si32(a);
 }
 
-static inline uint32_t simd_max_epu32(__m256i a) noexcept {
+static inline uint32_t simd_hmax_epu32(__m256i a) noexcept {
     a = _mm256_max_epu32(a, _mm256_permute4x64_epi64(a, 0x4E));
     a = _mm256_max_epu32(a, _mm256_shuffle_epi32(a, _MM_SHUFFLE(1, 0, 3, 2)));
     a = _mm256_max_epu32(a, _mm256_shuffle_epi32(a, _MM_SHUFFLE(0, 3, 2, 1)));
     return (uint32_t)_mm256_cvtsi256_si32(a);
 }
 
-static inline float simd_min_ps(__m256 a) noexcept {
+static inline float simd_hmin_ps(__m256 a) noexcept {
     a = _mm256_min_ps(a, _mm256_castsi256_ps(_mm256_permute4x64_epi64(_mm256_castps_si256(a), 0x4E)));
     a = _mm256_min_ps(a, _mm256_castsi256_ps(_mm256_shuffle_epi32(_mm256_castps_si256(a), _MM_SHUFFLE(1, 0, 3, 2))));
     a = _mm256_min_ps(a, _mm256_castsi256_ps(_mm256_shuffle_epi32(_mm256_castps_si256(a), _MM_SHUFFLE(0, 3, 2, 1))));
     return _mm256_cvtss_f32(a);
 }
 
-static inline float simd_max_ps(__m256 a) noexcept {
+static inline float simd_hmax_ps(__m256 a) noexcept {
     a = _mm256_max_ps(a, _mm256_castsi256_ps(_mm256_permute4x64_epi64(_mm256_castps_si256(a), 0x4E)));
     a = _mm256_max_ps(a, _mm256_castsi256_ps(_mm256_shuffle_epi32(_mm256_castps_si256(a), _MM_SHUFFLE(1, 0, 3, 2))));
     a = _mm256_max_ps(a, _mm256_castsi256_ps(_mm256_shuffle_epi32(_mm256_castps_si256(a), _MM_SHUFFLE(0, 3, 2, 1))));
     return _mm256_cvtss_f32(a);
 }
 
-static inline double simd_min_pd(__m256d a) noexcept {
+static inline double simd_hmin_pd(__m256d a) noexcept {
     a = _mm256_min_pd(a, _mm256_permute4x64_pd(a, 0x4E));
     a = _mm256_min_pd(a, _mm256_castsi256_pd(_mm256_shuffle_epi32(_mm256_castpd_si256(a), _MM_SHUFFLE(1, 0, 3, 2))));
     return _mm256_cvtsd_f64(a);
 }
 
-static inline double simd_max_pd(__m256d a) noexcept {
+static inline double simd_hmax_pd(__m256d a) noexcept {
     a = _mm256_max_pd(a, _mm256_permute4x64_pd(a, 0x4E));
     a = _mm256_max_pd(a, _mm256_castsi256_pd(_mm256_shuffle_epi32(_mm256_castpd_si256(a), _MM_SHUFFLE(1, 0, 3, 2))));
     return _mm256_cvtsd_f64(a);
@@ -4481,9 +4917,9 @@ static frame_stats mean_arithmetic_8(
         ptr += stride;
     }
     
-    double a_mean = simd_sum_epu64(acc) / ((double)src_w * (double)src_h);
+    double a_mean = simd_hsum_epu64(acc) / ((double)src_w * (double)src_h);
     
-    return frame_stats(a_mean, simd_min_epu8(accl), simd_max_epu8(acch));
+    return frame_stats(a_mean, simd_hmin_epu8(accl), simd_hmax_epu8(acch));
 }
 
 static frame_stats mean_arithmetic_16(
@@ -4524,9 +4960,9 @@ static frame_stats mean_arithmetic_16(
         ptr += stride;
     }
     
-    double a_mean = simd_sum_epu64(acc) / ((double)src_w * (double)src_h);
+    double a_mean = simd_hsum_epu64(acc) / ((double)src_w * (double)src_h);
     
-    return frame_stats(a_mean, simd_min_epu16(accl), simd_max_epu16(acch));
+    return frame_stats(a_mean, simd_hmin_epu16(accl), simd_hmax_epu16(acch));
 }
 
 static frame_stats mean_arithmetic_32(
@@ -4565,50 +5001,44 @@ static frame_stats mean_arithmetic_32(
         ptr += stride;
     }
     
-    double a_mean = simd_sum_pd(acc) / ((double)src_w * (double)src_h);
+    double a_mean = simd_hsum_pd(acc) / ((double)src_w * (double)src_h);
     
-    return frame_stats(a_mean, simd_min_ps(accl), simd_max_ps(acch));
+    return frame_stats(a_mean, simd_hmin_ps(accl), simd_hmax_ps(acch));
 }
 
-// Based on: https://github.com/vectorclass/version2/blob/f4617df57e17efcd754f5bbe0ec87883e0ed9ce6/vectormath_exp.h#L947
-// All checks are removed because ffast-math is used.
-// x = 0 returns -709.0895657128241, which satisfies the use case.
-// x < 0 contradict the conditions of the use case and are not processed.
-static __m256d simd_log_pd(__m256d x) noexcept {
-    __m256d mask_mant = _mm256_castsi256_pd(_mm256_set1_epi64x(0x000FFFFFFFFFFFFF));
-    __m256d mask_bias = _mm256_castsi256_pd(_mm256_set1_epi64x(0x3FE0000000000000));
-    __m256d mant = _mm256_or_pd(_mm256_and_pd(x, mask_mant), mask_bias);
-    __m256d mask_exp = _mm256_set1_pd(4503599627370496.0);
-    __m256d bias = _mm256_set1_pd(1023.0);
-    __m256d exp = _mm256_or_pd(_mm256_castsi256_pd(_mm256_srli_epi64(_mm256_castpd_si256(x), 52)), mask_exp);
-    exp = _mm256_sub_pd(exp, _mm256_add_pd(mask_exp, bias));
-    __m256d mask_range = _mm256_cmp_pd(mant, _mm256_set1_pd(std::numbers::sqrt2 / 2.0), _CMP_GT_OQ);
-    __m256d one = _mm256_set1_pd(1.0);
-    mant = _mm256_sub_pd(_mm256_add_pd(_mm256_andnot_pd(mask_range, mant), mant), one);
-    exp = _mm256_add_pd(_mm256_and_pd(mask_range, one), exp);
-    __m256d p0 = _mm256_set1_pd(7.70838733755885391666e0);
-    __m256d p1 = _mm256_set1_pd(1.79368678507819816313e1);
-    __m256d p2 = _mm256_set1_pd(1.44989225341610930846e1);
-    __m256d p3 = _mm256_set1_pd(4.70579119878881725854e0);
-    __m256d p4 = _mm256_set1_pd(4.97494994976747001425e-1);
-    __m256d p5 = _mm256_set1_pd(1.01875663804580931796e-4);
-    __m256d mant2 = _mm256_mul_pd(mant, mant);
-    __m256d mant3 = _mm256_mul_pd(mant, mant2);
-    __m256d mant4 = _mm256_mul_pd(mant2, mant2);
-    __m256d p = _mm256_fmadd_pd(_mm256_fmadd_pd(p5, mant, p4), mant4, _mm256_fmadd_pd(p1, mant, p0));
-    p = _mm256_mul_pd(_mm256_fmadd_pd(_mm256_fmadd_pd(p3, mant, p2), mant2, p), mant3);
-    __m256d q0 = _mm256_set1_pd(2.31251620126765340583e1);
-    __m256d q1 = _mm256_set1_pd(7.11544750618563894466e1);
-    __m256d q2 = _mm256_set1_pd(8.29875266912776603211e1);
-    __m256d q3 = _mm256_set1_pd(4.52279145837532221105e1);
-    __m256d q4 = _mm256_set1_pd(1.12873587189167450590e1);
-    __m256d q = _mm256_fmadd_pd(_mm256_add_pd(q4, mant), mant4, _mm256_fmadd_pd(q1, mant, q0));
-    q = _mm256_fmadd_pd(_mm256_fmadd_pd(q3, mant, q2), mant2, q);
-    __m256d hi = _mm256_set1_pd(0.693145751953125);
-    __m256d lo = _mm256_set1_pd(1.42860682030941723212e-6);
-    __m256d half = _mm256_set1_pd(0.5);
-    p = _mm256_add_pd(_mm256_fmadd_pd(exp, lo, _mm256_div_pd(p, q)), _mm256_fnmadd_pd(mant2, half, mant));
-    return _mm256_fmadd_pd(exp, hi, p);
+// Only works for inputs in the range: [-2^51, 2^51]
+static inline __m256d simd_cvtepi64_pd(__m256i x) noexcept {
+    const __m256d magic = _mm256_set1_pd(6755399441055744.0);
+    return _mm256_sub_pd(_mm256_castsi256_pd(_mm256_add_epi64(x, _mm256_castpd_si256(magic))), magic);
+}
+
+// Based on: https://github.com/jeremybarnes/cephes/blob/master/cmath/log.c
+static inline __m256d simd_log_pd(__m256d x) noexcept {
+    const __m256i inf = _mm256_set1_epi64x(0x7FF0000000000000);
+    const __m256d half = _mm256_set1_pd(0.5);
+    const __m256d one = _mm256_set1_pd(1.0);
+    __m256i i = _mm256_castpd_si256(x);
+    __m256d e = simd_cvtepi64_pd(_mm256_sub_epi64(_mm256_srli_epi64(_mm256_and_si256(inf, i), 52), _mm256_set1_epi64x(1023)));
+    x = _mm256_or_pd(_mm256_castsi256_pd(_mm256_andnot_si256(inf, i)), half);
+    __m256d mask = _mm256_cmp_pd(x, _mm256_set1_pd(0.70710678118654752440), _CMP_LT_OQ);
+    e = _mm256_add_pd(e, _mm256_andnot_pd(mask, one));
+    x = _mm256_sub_pd(_mm256_add_pd(x, _mm256_and_pd(mask, x)), one);
+    __m256d z = _mm256_mul_pd(x, x);
+    __m256d y = _mm256_set1_pd(1.01875663804580931796e-4);
+    y = _mm256_fmadd_pd(y, x, _mm256_set1_pd(4.97494994976747001425e-1));
+    y = _mm256_fmadd_pd(y, x, _mm256_set1_pd(4.70579119878881725854e0));
+    y = _mm256_fmadd_pd(y, x, _mm256_set1_pd(1.44989225341610930846e1));
+    y = _mm256_fmadd_pd(y, x, _mm256_set1_pd(1.79368678507819816313e1));
+    y = _mm256_fmadd_pd(y, x, _mm256_set1_pd(7.70838733755885391666e0));
+    __m256d d = _mm256_add_pd(x, _mm256_set1_pd(1.12873587189167450590e1));
+    d = _mm256_fmadd_pd(d, x, _mm256_set1_pd(4.52279145837532221105e1));
+    d = _mm256_fmadd_pd(d, x, _mm256_set1_pd(8.29875266912776603211e1));
+    d = _mm256_fmadd_pd(d, x, _mm256_set1_pd(7.11544750618563894466e1));
+    d = _mm256_fmadd_pd(d, x, _mm256_set1_pd(2.31251620126765340583e1));
+    y = _mm256_mul_pd(_mm256_div_pd(_mm256_mul_pd(z, y), d), x);
+    y = _mm256_fnmadd_pd(e, _mm256_set1_pd(2.121944400546905827679e-4), y);
+    y = _mm256_fnmadd_pd(z, half, y);
+    return _mm256_fmadd_pd(e, _mm256_set1_pd(0.693359375), _mm256_add_pd(x, y));
 }
 
 static frame_stats mean_geometric_8(
@@ -4635,8 +5065,9 @@ static frame_stats mean_geometric_8(
             __m256i pix = _mm256_load_si256((const __m256i*)(ptr + x));
             accl = _mm256_min_epu8(accl, pix);
             acch = _mm256_max_epu8(acch, pix);
-            __m256 pix0 = _mm256_unpacklo_epi8(pix, vmin);
-            __m256 pix1 = _mm256_unpackhi_epi8(pix, vmin);
+            pix = _mm256_max_epu8(pix, vone);
+            __m256i pix0 = _mm256_unpacklo_epi8(pix, vmin);
+            __m256i pix1 = _mm256_unpackhi_epi8(pix, vmin);
             __m256i pix0_0 = _mm256_unpacklo_epi16(pix0, vmin);
             __m256i pix0_1 = _mm256_unpackhi_epi16(pix0, vmin);
             __m256i pix1_0 = _mm256_unpacklo_epi16(pix1, vmin);
@@ -4654,9 +5085,9 @@ static frame_stats mean_geometric_8(
             __m256i pix = _mm256_and_si256(_mm256_load_si256((const __m256i*)(ptr + x)), tail_mask);
             accl = _mm256_min_epu8(accl, _mm256_blendv_epi8(vmax, pix, tail_mask));
             acch = _mm256_max_epu8(acch, pix);
-            pix = _mm256_blendv_epi8(vone, pix, tail_mask);
-            __m256 pix0 = _mm256_unpacklo_epi8(pix, vmin);
-            __m256 pix1 = _mm256_unpackhi_epi8(pix, vmin);
+            pix = _mm256_blendv_epi8(vone, _mm256_max_epu8(pix, vone), tail_mask);
+            __m256i pix0 = _mm256_unpacklo_epi8(pix, vmin);
+            __m256i pix1 = _mm256_unpackhi_epi8(pix, vmin);
             __m256i pix0_0 = _mm256_unpacklo_epi16(pix0, vmin);
             __m256i pix0_1 = _mm256_unpackhi_epi16(pix0, vmin);
             __m256i pix1_0 = _mm256_unpacklo_epi16(pix1, vmin);
@@ -4673,9 +5104,9 @@ static frame_stats mean_geometric_8(
         ptr += stride;
     }
     
-    double g_mean = std::exp(simd_sum_pd(acc) / ((double)src_w * (double)src_h));
+    double g_mean = std::exp(simd_hsum_pd(acc) / ((double)src_w * (double)src_h));
     
-    return frame_stats(g_mean, simd_min_epu8(accl), simd_max_epu8(acch));
+    return frame_stats(g_mean, simd_hmin_epu8(accl), simd_hmax_epu8(acch));
 }
 
 static frame_stats mean_geometric_16(
@@ -4702,6 +5133,7 @@ static frame_stats mean_geometric_16(
             __m256i pix = _mm256_load_si256((const __m256i*)(ptr + x));
             accl = _mm256_min_epu16(accl, pix);
             acch = _mm256_max_epu16(acch, pix);
+            pix = _mm256_max_epu16(pix, vone);
             __m256i pix0 = _mm256_unpacklo_epi16(pix, vmin);
             __m256i pix1 = _mm256_unpackhi_epi16(pix, vmin);
             acc = _mm256_add_pd(simd_log_pd(_mm256_cvtepi32_pd(_mm256_extracti128_si256(pix0, 0))), acc);
@@ -4713,7 +5145,7 @@ static frame_stats mean_geometric_16(
             __m256i pix = _mm256_and_si256(_mm256_load_si256((const __m256i*)(ptr + x)), tail_mask);
             accl = _mm256_min_epu16(accl, _mm256_blendv_epi8(vmax, pix, tail_mask));
             acch = _mm256_max_epu16(acch, pix);
-            pix = _mm256_blendv_epi8(vone, pix, tail_mask);
+            pix = _mm256_blendv_epi8(vone, _mm256_max_epu16(pix, vone), tail_mask);
             __m256i pix0 = _mm256_unpacklo_epi16(pix, vmin);
             __m256i pix1 = _mm256_unpackhi_epi16(pix, vmin);
             acc = _mm256_add_pd(simd_log_pd(_mm256_cvtepi32_pd(_mm256_extracti128_si256(pix0, 0))), acc);
@@ -4724,9 +5156,9 @@ static frame_stats mean_geometric_16(
         ptr += stride;
     }
     
-    double g_mean = std::exp(simd_sum_pd(acc) / ((double)src_w * (double)src_h));
+    double g_mean = std::exp(simd_hsum_pd(acc) / ((double)src_w * (double)src_h));
     
-    return frame_stats(g_mean, simd_min_epu16(accl), simd_max_epu16(acch));
+    return frame_stats(g_mean, simd_hmin_epu16(accl), simd_hmax_epu16(acch));
 }
 
 static frame_stats mean_geometric_32(
@@ -4743,6 +5175,7 @@ static frame_stats mean_geometric_32(
     const __m256 vmin = _mm256_set1_ps(std::numeric_limits<float>::lowest());
     const __m256 vmax = _mm256_set1_ps(std::numeric_limits<float>::max());
     const __m256 vone = _mm256_set1_ps(1.0F);
+    const __m256 vlow = _mm256_set1_ps(std::numeric_limits<float>::min());
     __m256 accl = _mm256_set1_ps(std::numeric_limits<float>::max());
     __m256 acch = _mm256_set1_ps(std::numeric_limits<float>::lowest());
     __m256d acc = _mm256_setzero_pd();
@@ -4753,6 +5186,7 @@ static frame_stats mean_geometric_32(
             __m256 pix = _mm256_load_ps(ptr + x);
             accl = _mm256_min_ps(accl, pix);
             acch = _mm256_max_ps(acch, pix);
+            pix = _mm256_max_ps(pix, vlow);
             acc = _mm256_add_pd(simd_log_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(pix, 0))), acc);
             acc = _mm256_add_pd(simd_log_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(pix, 1))), acc);
         }
@@ -4760,264 +5194,52 @@ static frame_stats mean_geometric_32(
             __m256 pix = _mm256_maskload_ps(ptr + x, tail_mask);
             accl = _mm256_min_ps(accl, _mm256_blendv_ps(vmax, pix, _mm256_castsi256_ps(tail_mask)));
             acch = _mm256_max_ps(acch, _mm256_blendv_ps(vmin, pix, _mm256_castsi256_ps(tail_mask)));
-            pix = _mm256_blendv_ps(vone, pix, _mm256_castsi256_ps(tail_mask));
+            pix = _mm256_blendv_ps(vone, _mm256_max_ps(pix, vlow), _mm256_castsi256_ps(tail_mask));
             acc = _mm256_add_pd(simd_log_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(pix, 0))), acc);
             acc = _mm256_add_pd(simd_log_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(pix, 1))), acc);
         }
         ptr += stride;
     }
     
-    double g_mean = std::exp(simd_sum_pd(acc) / ((double)src_w * (double)src_h));
+    double g_mean = std::exp(simd_hsum_pd(acc) / ((double)src_w * (double)src_h));
     
-    return frame_stats(g_mean, simd_min_ps(accl), simd_max_ps(acch));
-}
-
-// Complete elliptic integral of the first kind
-// Based on: "Fast computation of complete elliptic integrals and Jacobian elliptic functions" by Toshio Fukushima, 2009
-// 1.7976931348623157e+308 is used instead of inf and nan.
-static double ellipk(double x) noexcept {
-    if (x < 0.0) {
-        return ellipk(x / (x - 1.0)) / std::sqrt(1.0 - x);
-    }
-    if (x == 0.0) {
-        return std::numbers::pi / 2.0;
-    }
-    if (x < 0.1) {
-        x -= 0.05;
-        double u = 0.081541118718303215;
-        u = u * x + 0.085842591595413900;
-        u = u * x + 0.091439629201749751;
-        u = u * x + 0.098853409871592910;
-        u = u * x + 0.108938811574293531;
-        u = u * x + 0.123200993312427711;
-        u = u * x + 0.144556057087555150;
-        u = u * x + 0.179481482914906162;
-        u = u * x + 0.245791514264103415;
-        u = u * x + 0.416000743991786912;
-        return u * x + 1.591003453790792180;
-    }
-    if (x < 0.2) {
-        x -= 0.15;
-        double u = 0.266363809892617521;
-        u = u * x + 0.248557682972264071;
-        u = u * x + 0.234180501294209925;
-        u = u * x + 0.223255831633057896;
-        u = u * x + 0.216029124605188282;
-        u = u * x + 0.213108771877348910;
-        u = u * x + 0.215774446729585976;
-        u = u * x + 0.226725623219684650;
-        u = u * x + 0.252208311773135699;
-        u = u * x + 0.309728410831499587;
-        u = u * x + 0.471190626148732291;
-        return u * x + 1.635256732264579992;
-    }
-    if (x < 0.3) {
-        x -= 0.25;
-        double u = 1.057652872753547036;
-        u = u * x + 0.871013847709812357;
-        u = u * x + 0.724263522282908870;
-        u = u * x + 0.609426039204995055;
-        u = u * x + 0.520518947651184205;
-        u = u * x + 0.453294381753999079;
-        u = u * x + 0.405235887085125919;
-        u = u * x + 0.376060715354583645;
-        u = u * x + 0.369642473420889090;
-        u = u * x + 0.401524438390690257;
-        u = u * x + 0.541731848613280329;
-        return u * x + 1.685750354812596043;
-    }
-    if (x < 0.4) {
-        x -= 0.35;
-        double u = 7.224080007363877411;
-        u = u * x + 5.115867135558865806;
-        u = u * x + 3.652109747319039160;
-        u = u * x + 2.632552548331654201;
-        u = u * x + 1.920387183402304829;
-        u = u * x + 1.422091460675497751;
-        u = u * x + 1.073857448247933265;
-        u = u * x + 0.832586590010977199;
-        u = u * x + 0.670295136265406100;
-        u = u * x + 0.571892705193787391;
-        u = u * x + 0.539842564164445538;
-        u = u * x + 0.634864275371935304;
-        return u * x + 1.744350597225613243;
-    }
-    if (x < 0.5) {
-        x -= 0.45;
-        double u = 90.27388602940998849;
-        u = u * x + 53.73749198700554656;
-        u = u * x + 32.20638657246426863;
-        u = u * x + 19.45851374822937738;
-        u = u * x + 11.87151259742530180;
-        u = u * x + 7.330071221881720772;
-        u = u * x + 4.594894405442878062;
-        u = u * x + 2.937509342531378755;
-        u = u * x + 1.928560693477410941;
-        u = u * x + 1.315180671703161215;
-        u = u * x + 0.951074653668427927;
-        u = u * x + 0.761928605321595831;
-        u = u * x + 0.763163245700557246;
-        return u * x + 1.813883936816982644;
-    }
-    if (x < 0.6) {
-        x -= 0.55;
-        double u = 2536.529755382764488;
-        u = u * x + 1228.420013075863451;
-        u = u * x + 598.3851815055010179;
-        u = u * x + 293.4786396308497026;
-        u = u * x + 145.1079577347069102;
-        u = u * x + 72.45292395127771801;
-        u = u * x + 36.61468615273698145;
-        u = u * x + 18.78714868327559562;
-        u = u * x + 9.832485716659979747;
-        u = u * x + 5.285800396121450889;
-        u = u * x + 2.952676812636875180;
-        u = u * x + 1.750239106986300540;
-        u = u * x + 1.151077589959015808;
-        u = u * x + 0.950521794618244435;
-        return u * x + 1.898924910271553526;
-    }
-    if (x < 0.7) {
-        x -= 0.65;
-        double u = 612757.2711915852774;
-        u = u * x + 228672.1890493117096;
-        u = u * x + 85713.07608195964685;
-        u = u * x + 32290.17809718320818;
-        u = u * x + 12235.76246813664335;
-        u = u * x + 4668.381716790389910;
-        u = u * x + 1795.716014500247129;
-        u = u * x + 697.5598008606326163;
-        u = u * x + 274.2779548232413480;
-        u = u * x + 109.5092054309498377;
-        u = u * x + 44.60392484291437063;
-        u = u * x + 18.66572130873555361;
-        u = u * x + 8.119944554932045802;
-        u = u * x + 3.751289640087587680;
-        u = u * x + 1.926234657076479729;
-        u = u * x + 1.248457231212347337;
-        return u * x + 2.007598398424376302;
-    }
-    if (x < 0.8) {
-        x -= 0.75;
-        double u = 7208915015.330103756;
-        u = u * x + 1901975729.538660119;
-        u = u * x + 503352186.6866284541;
-        u = u * x + 133669298.4612040871;
-        u = u * x + 35634927.44218076174;
-        u = u * x + 9541921.966748386322;
-        u = u * x + 2567994.048255284686;
-        u = u * x + 695184.5762413896145;
-        u = u * x + 189493.6591462156887;
-        u = u * x + 52076.66107599404803;
-        u = u * x + 14454.00184034344795;
-        u = u * x + 4060.990742193632092;
-        u = u * x + 1158.707930567827917;
-        u = u * x + 337.3268282632272897;
-        u = u * x + 100.9237039498695416;
-        u = u * x + 31.40331405468070290;
-        u = u * x + 10.38672468363797208;
-        u = u * x + 3.826751287465713147;
-        u = u * x + 1.791805641849463243;
-        return u * x + 2.156515647499643235;
-    }
-    if (x < 0.85) {
-        x -= 0.825;
-        double u = 7515687935.373774627;
-        u = u * x + 1408862325.028702687;
-        u = u * x + 265444188.6527127967;
-        u = u * x + 50307677.08502366879;
-        u = u * x + 9600515.416049214109;
-        u = u * x + 1847238.263723971684;
-        u = u * x + 358977.2665825309926;
-        u = u * x + 70621.44088156540229;
-        u = u * x + 14110.51991915180325;
-        u = u * x + 2877.024617809972641;
-        u = u * x + 602.9847637356491617;
-        u = u * x + 131.4869365523528456;
-        u = u * x + 30.50239715446672327;
-        u = u * x + 7.897935075731355823;
-        u = u * x + 2.616920150291232841;
-        return u * x + 2.318122621712510589;
-    }
-    if (x < 0.9) {
-        x -= 0.875;
-        double u = 37859743397240299.20;
-        u = u * x + 499488053713388.7989;
-        u = u * x + 66101242752484.95041;
-        u = u * x + 8777948323668.937971;
-        u = u * x + 1170222242422.439893;
-        u = u * x + 156699833947.7902014;
-        u = u * x + 21090077038.76684053;
-        u = u * x + 2855288351.100810619;
-        u = u * x + 389249886.9948708474;
-        u = u * x + 53503839.67558661151;
-        u = u * x + 7427974.817042038995;
-        u = u * x + 1043999.331089990839;
-        u = u * x + 149037.0451890932766;
-        u = u * x + 21713.24241957434256;
-        u = u * x + 3252.277058145123644;
-        u = u * x + 506.9818197040613935;
-        u = u * x + 84.12850842805887747;
-        u = u * x + 15.60739303554930496;
-        u = u * x + 3.727624244118099310;
-        return u * x + 2.473596173751343912;
-    }
-    if (x < 1.0) {
-        x = 1.0 - x;
-        double u = 17652604545791.0 / 4503599627370496.0;
-        u = u * x + 9569130097211.0 / 2251799813685248.0;
-        u = u * x + 40784671953.0 / 8796093022208.0;
-        u = u * x + 22417045555.0 / 4398046511104.0;
-        u = u * x + 776957575.0 / 137438953472.0;
-        u = u * x + 435506703.0 / 68719476736.0;
-        u = u * x + 483127.0 / 67108864.0;
-        u = u * x + 279025.0 / 33554432.0;
-        u = u * x + 10293.0 / 1048576.0;
-        u = u * x + 6257.0 / 524288.0;
-        u = u * x + 31.0 / 2048.0;
-        u = u * x + 21.0 / 1024.0;
-        u = u * x + 1.0 / 32.0;
-        u = u * x + 1.0 / 16.0;
-        return -std::log(u * x) * (ellipk(x) / std::numbers::pi);
-    }
-    // if (x == 1.0) {
-    //     return std::numeric_limits<double>::infinity();
-    // }
-    // return std::numeric_limits<double>::quiet_NaN();
-    return std::numeric_limits<double>::max();
+    return frame_stats(g_mean, simd_hmin_ps(accl), simd_hmax_ps(acch));
 }
 
 static frame_stats mean_arithmetic_geometric_8(
     const void* VS_RESTRICT srcp, int src_w, int src_h, ptrdiff_t stride
 ) noexcept {
-    frame_stats a = mean_arithmetic_8(srcp, src_w, src_h, stride);
-    frame_stats g = mean_geometric_8(srcp, src_w, src_h, stride);
-    double agp = a.frame_mean + g.frame_mean;
-    double agn = a.frame_mean - g.frame_mean;
-    double ag_mean = (std::numbers::pi / 4.0) * agp / ellipk((agn * agn) / std::max(agp * agp, std::numeric_limits<double>::min()));
-    return frame_stats(ag_mean, a.frame_min, a.frame_max);
+    frame_stats as = mean_arithmetic_8(srcp, src_w, src_h, stride);
+    frame_stats gs = mean_geometric_8(srcp, src_w, src_h, stride);
+    double a = std::max(as.frame_mean, std::numeric_limits<double>::min());
+    double g = std::max(gs.frame_mean, std::numeric_limits<double>::min());
+    double k = std::abs(a - g) / (a + g);
+    double ag_mean = std::numbers::pi * (a + g) / (4.0 * std::comp_ellint_1(k));
+    return frame_stats(ag_mean, as.frame_min, as.frame_max);
 }
 
 static frame_stats mean_arithmetic_geometric_16(
     const void* VS_RESTRICT srcp, int src_w, int src_h, ptrdiff_t stride
 ) noexcept {
-    frame_stats a = mean_arithmetic_16(srcp, src_w, src_h, stride);
-    frame_stats g = mean_geometric_16(srcp, src_w, src_h, stride);
-    double agp = a.frame_mean + g.frame_mean;
-    double agn = a.frame_mean - g.frame_mean;
-    double ag_mean = (std::numbers::pi / 4.0) * agp / ellipk((agn * agn) / std::max(agp * agp, std::numeric_limits<double>::min()));
-    return frame_stats(ag_mean, a.frame_min, a.frame_max);
+    frame_stats as = mean_arithmetic_16(srcp, src_w, src_h, stride);
+    frame_stats gs = mean_geometric_16(srcp, src_w, src_h, stride);
+    double a = std::max(as.frame_mean, std::numeric_limits<double>::min());
+    double g = std::max(gs.frame_mean, std::numeric_limits<double>::min());
+    double k = std::abs(a - g) / (a + g);
+    double ag_mean = std::numbers::pi * (a + g) / (4.0 * std::comp_ellint_1(k));
+    return frame_stats(ag_mean, as.frame_min, as.frame_max);
 }
 
 static frame_stats mean_arithmetic_geometric_32(
     const void* VS_RESTRICT srcp, int src_w, int src_h, ptrdiff_t stride
 ) noexcept {
-    frame_stats a = mean_arithmetic_32(srcp, src_w, src_h, stride);
-    frame_stats g = mean_geometric_32(srcp, src_w, src_h, stride);
-    double agp = a.frame_mean + g.frame_mean;
-    double agn = a.frame_mean - g.frame_mean;
-    double ag_mean = (std::numbers::pi / 4.0) * agp / ellipk((agn * agn) / std::max(agp * agp, std::numeric_limits<double>::min()));
-    return frame_stats(ag_mean, a.frame_min, a.frame_max);
+    frame_stats as = mean_arithmetic_32(srcp, src_w, src_h, stride);
+    frame_stats gs = mean_geometric_32(srcp, src_w, src_h, stride);
+    double a = std::max(as.frame_mean, std::numeric_limits<double>::min());
+    double g = std::max(gs.frame_mean, std::numeric_limits<double>::min());
+    double k = std::abs(a - g) / (a + g);
+    double ag_mean = std::numbers::pi * (a + g) / (4.0 * std::comp_ellint_1(k));
+    return frame_stats(ag_mean, as.frame_min, as.frame_max);
 }
 
 static inline __m256d simd_rcp_pd(__m256d x) noexcept {
@@ -5051,8 +5273,8 @@ static frame_stats mean_harmonic_8(
             accl = _mm256_min_epu8(accl, pix);
             acch = _mm256_max_epu8(acch, pix);
             pix = _mm256_max_epu8(pix, vlow);
-            __m256 pix0 = _mm256_unpacklo_epi8(pix, vmin);
-            __m256 pix1 = _mm256_unpackhi_epi8(pix, vmin);
+            __m256i pix0 = _mm256_unpacklo_epi8(pix, vmin);
+            __m256i pix1 = _mm256_unpackhi_epi8(pix, vmin);
             __m256i pix0_0 = _mm256_unpacklo_epi16(pix0, vmin);
             __m256i pix0_1 = _mm256_unpackhi_epi16(pix0, vmin);
             __m256i pix1_0 = _mm256_unpacklo_epi16(pix1, vmin);
@@ -5071,8 +5293,8 @@ static frame_stats mean_harmonic_8(
             accl = _mm256_min_epu8(accl, _mm256_blendv_epi8(vmax, pix, tail_mask));
             acch = _mm256_max_epu8(acch, pix);
             pix = _mm256_blendv_epi8(pix, _mm256_max_epu8(pix, vlow), tail_mask);
-            __m256 pix0 = _mm256_unpacklo_epi8(pix, vmin);
-            __m256 pix1 = _mm256_unpackhi_epi8(pix, vmin);
+            __m256i pix0 = _mm256_unpacklo_epi8(pix, vmin);
+            __m256i pix1 = _mm256_unpackhi_epi8(pix, vmin);
             __m256i pix0_0 = _mm256_unpacklo_epi16(pix0, vmin);
             __m256i pix0_1 = _mm256_unpackhi_epi16(pix0, vmin);
             __m256i pix1_0 = _mm256_unpacklo_epi16(pix1, vmin);
@@ -5089,9 +5311,9 @@ static frame_stats mean_harmonic_8(
         ptr += stride;
     }
     
-    double h_mean = ((double)src_w * (double)src_h) / (simd_sum_pd(acc) - src_h * (tail ? 32 - tail : 0));
+    double h_mean = ((double)src_w * (double)src_h) / (simd_hsum_pd(acc) - src_h * (tail ? 32 - tail : 0));
     
-    return frame_stats(h_mean, simd_min_epu8(accl), simd_max_epu8(acch));
+    return frame_stats(h_mean, simd_hmin_epu8(accl), simd_hmax_epu8(acch));
 }
 
 static frame_stats mean_harmonic_16(
@@ -5141,9 +5363,9 @@ static frame_stats mean_harmonic_16(
         ptr += stride;
     }
     
-    double h_mean = ((double)src_w * (double)src_h) / (simd_sum_pd(acc) - src_h * (tail ? 16 - tail : 0));
+    double h_mean = ((double)src_w * (double)src_h) / (simd_hsum_pd(acc) - src_h * (tail ? 16 - tail : 0));
     
-    return frame_stats(h_mean, simd_min_epu16(accl), simd_max_epu16(acch));
+    return frame_stats(h_mean, simd_hmin_epu16(accl), simd_hmax_epu16(acch));
 }
 
 static frame_stats mean_harmonic_32(
@@ -5159,7 +5381,7 @@ static frame_stats mean_harmonic_32(
     
     const __m256 vmin = _mm256_set1_ps(std::numeric_limits<float>::lowest());
     const __m256 vmax = _mm256_set1_ps(std::numeric_limits<float>::max());
-    const __m256 vlow = _mm256_set1_ps(std::numeric_limits<float>::epsilon());
+    const __m256 vlow = _mm256_set1_ps(std::numeric_limits<float>::min());
     __m256 accl = _mm256_set1_ps(std::numeric_limits<float>::max());
     __m256 acch = _mm256_set1_ps(std::numeric_limits<float>::lowest());
     __m256d acc = _mm256_setzero_pd();
@@ -5185,9 +5407,9 @@ static frame_stats mean_harmonic_32(
         ptr += stride;
     }
     
-    double h_mean = ((double)src_w * (double)src_h) / simd_sum_pd(acc);
+    double h_mean = ((double)src_w * (double)src_h) / simd_hsum_pd(acc);
     
-    return frame_stats(h_mean, simd_min_ps(accl), simd_max_ps(acch));
+    return frame_stats(h_mean, simd_hmin_ps(accl), simd_hmax_ps(acch));
 }
 
 static frame_stats mean_contraharmonic_8(
@@ -5209,16 +5431,16 @@ static frame_stats mean_contraharmonic_8(
         int x = 0;
         for (; x < mod32_w; x += 32) {
             __m256i pix = _mm256_load_si256((const __m256i*)(ptr + x));
-            __m256 pix0 = _mm256_unpacklo_epi8(pix, zero);
-            __m256 pix1 = _mm256_unpackhi_epi8(pix, zero);
+            __m256i pix0 = _mm256_unpacklo_epi8(pix, zero);
+            __m256i pix1 = _mm256_unpackhi_epi8(pix, zero);
             pix0 = _mm256_add_epi32(_mm256_madd_epi16(pix0, pix0), _mm256_madd_epi16(pix1, pix1));
             pix0 = _mm256_add_epi64(_mm256_unpacklo_epi32(pix0, zero), _mm256_unpackhi_epi32(pix0, zero));
             acc = _mm256_add_epi64(pix0, acc);
         }
         if (tail) {
             __m256i pix = _mm256_and_si256(_mm256_load_si256((const __m256i*)(ptr + x)), tail_mask);
-            __m256 pix0 = _mm256_unpacklo_epi8(pix, zero);
-            __m256 pix1 = _mm256_unpackhi_epi8(pix, zero);
+            __m256i pix0 = _mm256_unpacklo_epi8(pix, zero);
+            __m256i pix1 = _mm256_unpackhi_epi8(pix, zero);
             pix0 = _mm256_add_epi32(_mm256_madd_epi16(pix0, pix0), _mm256_madd_epi16(pix1, pix1));
             pix0 = _mm256_add_epi64(_mm256_unpacklo_epi32(pix0, zero), _mm256_unpackhi_epi32(pix0, zero));
             acc = _mm256_add_epi64(pix0, acc);
@@ -5226,7 +5448,7 @@ static frame_stats mean_contraharmonic_8(
         ptr += stride;
     }
     
-    double ch_mean = (simd_sum_epu64(acc) / ((double)src_w * (double)src_h)) / a.frame_mean;
+    double ch_mean = (simd_hsum_epu64(acc) / ((double)src_w * (double)src_h)) / a.frame_mean;
     
     return frame_stats(ch_mean, a.frame_min, a.frame_max);
 }
@@ -5271,7 +5493,7 @@ static frame_stats mean_contraharmonic_16(
         ptr += stride;
     }
     
-    double ch_mean = (simd_sum_epu64(acc) / ((double)src_w * (double)src_h)) / a.frame_mean;
+    double ch_mean = (simd_hsum_epu64(acc) / ((double)src_w * (double)src_h)) / a.frame_mean;
     
     return frame_stats(ch_mean, a.frame_min, a.frame_max);
 }
@@ -5310,7 +5532,7 @@ static frame_stats mean_contraharmonic_32(
         ptr += stride;
     }
     
-    double ch_mean = (simd_sum_pd(acc) / ((double)src_w * (double)src_h)) / a.frame_mean;
+    double ch_mean = (simd_hsum_pd(acc) / ((double)src_w * (double)src_h)) / a.frame_mean;
     
     return frame_stats(ch_mean, a.frame_min, a.frame_max);
 }
@@ -5338,8 +5560,8 @@ static frame_stats mean_root_square_8(
             __m256i pix = _mm256_load_si256((const __m256i*)(ptr + x));
             accl = _mm256_min_epu8(accl, pix);
             acch = _mm256_max_epu8(acch, pix);
-            __m256 pix0 = _mm256_unpacklo_epi8(pix, vmin);
-            __m256 pix1 = _mm256_unpackhi_epi8(pix, vmin);
+            __m256i pix0 = _mm256_unpacklo_epi8(pix, vmin);
+            __m256i pix1 = _mm256_unpackhi_epi8(pix, vmin);
             pix0 = _mm256_add_epi32(_mm256_madd_epi16(pix0, pix0), _mm256_madd_epi16(pix1, pix1));
             pix0 = _mm256_add_epi64(_mm256_unpacklo_epi32(pix0, vmin), _mm256_unpackhi_epi32(pix0, vmin));
             acc = _mm256_add_epi64(pix0, acc);
@@ -5348,8 +5570,8 @@ static frame_stats mean_root_square_8(
             __m256i pix = _mm256_and_si256(_mm256_load_si256((const __m256i*)(ptr + x)), tail_mask);
             accl = _mm256_min_epu8(accl, _mm256_blendv_epi8(vmax, pix, tail_mask));
             acch = _mm256_max_epu8(acch, pix);
-            __m256 pix0 = _mm256_unpacklo_epi8(pix, vmin);
-            __m256 pix1 = _mm256_unpackhi_epi8(pix, vmin);
+            __m256i pix0 = _mm256_unpacklo_epi8(pix, vmin);
+            __m256i pix1 = _mm256_unpackhi_epi8(pix, vmin);
             pix0 = _mm256_add_epi32(_mm256_madd_epi16(pix0, pix0), _mm256_madd_epi16(pix1, pix1));
             pix0 = _mm256_add_epi64(_mm256_unpacklo_epi32(pix0, vmin), _mm256_unpackhi_epi32(pix0, vmin));
             acc = _mm256_add_epi64(pix0, acc);
@@ -5357,9 +5579,9 @@ static frame_stats mean_root_square_8(
         ptr += stride;
     }
     
-    double rs_mean = std::sqrt(simd_sum_epu64(acc) / ((double)src_w * (double)src_h));
+    double rs_mean = std::sqrt(simd_hsum_epu64(acc) / ((double)src_w * (double)src_h));
     
-    return frame_stats(rs_mean, simd_min_epu8(accl), simd_max_epu8(acch));
+    return frame_stats(rs_mean, simd_hmin_epu8(accl), simd_hmax_epu8(acch));
 }
 
 static frame_stats mean_root_square_16(
@@ -5408,9 +5630,9 @@ static frame_stats mean_root_square_16(
         ptr += stride;
     }
     
-    double rs_mean = std::sqrt(simd_sum_epu64(acc) / ((double)src_w * (double)src_h));
+    double rs_mean = std::sqrt(simd_hsum_epu64(acc) / ((double)src_w * (double)src_h));
     
-    return frame_stats(rs_mean, simd_min_epu16(accl), simd_max_epu16(acch));
+    return frame_stats(rs_mean, simd_hmin_epu16(accl), simd_hmax_epu16(acch));
 }
 
 static frame_stats mean_root_square_32(
@@ -5453,9 +5675,9 @@ static frame_stats mean_root_square_32(
         ptr += stride;
     }
     
-    double rs_mean = std::sqrt(simd_sum_pd(acc) / ((double)src_w * (double)src_h));
+    double rs_mean = std::sqrt(simd_hsum_pd(acc) / ((double)src_w * (double)src_h));
     
-    return frame_stats(rs_mean, simd_min_ps(accl), simd_max_ps(acch));
+    return frame_stats(rs_mean, simd_hmin_ps(accl), simd_hmax_ps(acch));
 }
 
 static frame_stats mean_root_cube_8(
@@ -5481,8 +5703,8 @@ static frame_stats mean_root_cube_8(
             __m256i pix = _mm256_load_si256((const __m256i*)(ptr + x));
             accl = _mm256_min_epu8(accl, pix);
             acch = _mm256_max_epu8(acch, pix);
-            __m256 pix0 = _mm256_unpacklo_epi8(pix, vmin);
-            __m256 pix1 = _mm256_unpackhi_epi8(pix, vmin);
+            __m256i pix0 = _mm256_unpacklo_epi8(pix, vmin);
+            __m256i pix1 = _mm256_unpackhi_epi8(pix, vmin);
             __m256i pix0_0 = _mm256_unpacklo_epi16(pix0, vmin);
             __m256i pix0_1 = _mm256_unpackhi_epi16(pix0, vmin);
             __m256i pix1_0 = _mm256_unpacklo_epi16(pix1, vmin);
@@ -5508,8 +5730,8 @@ static frame_stats mean_root_cube_8(
             __m256i pix = _mm256_and_si256(_mm256_load_si256((const __m256i*)(ptr + x)), tail_mask);
             accl = _mm256_min_epu8(accl, _mm256_blendv_epi8(vmax, pix, tail_mask));
             acch = _mm256_max_epu8(acch, pix);
-            __m256 pix0 = _mm256_unpacklo_epi8(pix, vmin);
-            __m256 pix1 = _mm256_unpackhi_epi8(pix, vmin);
+            __m256i pix0 = _mm256_unpacklo_epi8(pix, vmin);
+            __m256i pix1 = _mm256_unpackhi_epi8(pix, vmin);
             __m256i pix0_0 = _mm256_unpacklo_epi16(pix0, vmin);
             __m256i pix0_1 = _mm256_unpackhi_epi16(pix0, vmin);
             __m256i pix1_0 = _mm256_unpacklo_epi16(pix1, vmin);
@@ -5534,9 +5756,9 @@ static frame_stats mean_root_cube_8(
         ptr += stride;
     }
     
-    double rc_mean = std::cbrt(simd_sum_pd(acc) / ((double)src_w * (double)src_h));
+    double rc_mean = std::cbrt(simd_hsum_pd(acc) / ((double)src_w * (double)src_h));
     
-    return frame_stats(rc_mean, simd_min_epu8(accl), simd_max_epu8(acch));
+    return frame_stats(rc_mean, simd_hmin_epu8(accl), simd_hmax_epu8(acch));
 }
 
 static frame_stats mean_root_cube_16(
@@ -5591,9 +5813,9 @@ static frame_stats mean_root_cube_16(
         ptr += stride;
     }
     
-    double rc_mean = std::cbrt(simd_sum_pd(acc) / ((double)src_w * (double)src_h));
+    double rc_mean = std::cbrt(simd_hsum_pd(acc) / ((double)src_w * (double)src_h));
     
-    return frame_stats(rc_mean, simd_min_epu16(accl), simd_max_epu16(acch));
+    return frame_stats(rc_mean, simd_hmin_epu16(accl), simd_hmax_epu16(acch));
 }
 
 static frame_stats mean_root_cube_32(
@@ -5636,9 +5858,9 @@ static frame_stats mean_root_cube_32(
         ptr += stride;
     }
     
-    double rc_mean = std::cbrt(simd_sum_pd(acc) / ((double)src_w * (double)src_h));
+    double rc_mean = std::cbrt(simd_hsum_pd(acc) / ((double)src_w * (double)src_h));
     
-    return frame_stats(rc_mean, simd_min_ps(accl), simd_max_ps(acch));
+    return frame_stats(rc_mean, simd_hmin_ps(accl), simd_hmax_ps(acch));
 }
 
 // Based on: https://habr.com/ru/articles/771010/
@@ -5780,7 +6002,7 @@ static frame_stats mean_median_32(
         
         median = ((double)castuf32(median_high | median_max) + (double)castuf32(median_next | median_min)) / 2.0;
     } else {
-        std::fill_n(hist.get(), 65536, 0);
+        std::fill_n(hist.get(), 65536, UINT64_C(0));
         median_high <<= 16;
         count = 0;
         
@@ -5874,9 +6096,9 @@ static frame_stats mean_linear_interp_msad_8(
         ptr += stride;
     }
     
-    double li_msad = simd_sum_epu64(acc) / ((double)src_w * (double)(src_h - 2) * 2.0);
+    double li_msad = simd_hsum_epu64(acc) / ((double)src_w * (double)(src_h - 2) * 2.0);
     
-    return frame_stats(li_msad, simd_min_epu16(accl) / 2.0, simd_max_epu16(acch) / 2.0);
+    return frame_stats(li_msad, simd_hmin_epu16(accl) / 2.0, simd_hmax_epu16(acch) / 2.0);
 }
 
 static frame_stats mean_linear_interp_msad_16(
@@ -5935,9 +6157,13 @@ static frame_stats mean_linear_interp_msad_16(
         ptr += stride;
     }
     
-    double li_msad = simd_sum_epu64(acc) / ((double)src_w * (double)(src_h - 2) * 2.0);
+    double li_msad = simd_hsum_epu64(acc) / ((double)src_w * (double)(src_h - 2) * 2.0);
     
-    return frame_stats(li_msad, simd_min_epu32(accl) / 2.0, simd_max_epu32(acch) / 2.0);
+    return frame_stats(li_msad, simd_hmin_epu32(accl) / 2.0, simd_hmax_epu32(acch) / 2.0);
+}
+
+static inline __m256d simd_abs_pd(__m256d x) noexcept {
+    return _mm256_castsi256_pd(_mm256_and_si256(_mm256_set1_epi64x(0x7FFFFFFFFFFFFFFF), _mm256_castpd_si256(x)));
 }
 
 static frame_stats mean_linear_interp_msad_32(
@@ -5955,7 +6181,6 @@ static frame_stats mean_linear_interp_msad_32(
     
     const __m256d vmax = _mm256_set1_pd(std::numeric_limits<double>::max());
     const __m256d vdiv = _mm256_set1_pd(2.0);
-    const __m256d vabs = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7FFFFFFFFFFFFFFF));
     __m256d accl = _mm256_set1_pd(std::numeric_limits<double>::max());
     __m256d acch = _mm256_setzero_pd();
     __m256d acc = _mm256_setzero_pd();
@@ -5970,8 +6195,8 @@ static frame_stats mean_linear_interp_msad_32(
             __m256d temp1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
             temp0 = _mm256_div_pd(_mm256_add_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix2, 0))), vdiv);
             temp1 = _mm256_div_pd(_mm256_add_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix2, 1))), vdiv);
-            temp0 = _mm256_and_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))), vabs);
-            temp1 = _mm256_and_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))), vabs);
+            temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
+            temp1 = simd_abs_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))));
             accl = _mm256_min_pd(temp0, accl);
             accl = _mm256_min_pd(temp1, accl);
             acch = _mm256_max_pd(temp0, acch);
@@ -5987,8 +6212,8 @@ static frame_stats mean_linear_interp_msad_32(
             __m256d temp1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
             temp0 = _mm256_div_pd(_mm256_add_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix2, 0))), vdiv);
             temp1 = _mm256_div_pd(_mm256_add_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix2, 1))), vdiv);
-            temp0 = _mm256_and_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))), vabs);
-            temp1 = _mm256_and_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))), vabs);
+            temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
+            temp1 = simd_abs_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))));
             accl = _mm256_min_pd(_mm256_blendv_pd(vmax, temp0, sub_mask0), accl);
             accl = _mm256_min_pd(_mm256_blendv_pd(vmax, temp1, sub_mask1), accl);
             acch = _mm256_max_pd(temp0, acch);
@@ -5999,9 +6224,9 @@ static frame_stats mean_linear_interp_msad_32(
         ptr += stride;
     }
     
-    double li_msad = simd_sum_pd(acc) / ((double)src_w * (double)(src_h - 2));
+    double li_msad = simd_hsum_pd(acc) / ((double)src_w * (double)(src_h - 2));
     
-    return frame_stats(li_msad, simd_min_pd(accl), simd_max_pd(acch));
+    return frame_stats(li_msad, simd_hmin_pd(accl), simd_hmax_pd(acch));
 }
 
 // Based on: https://caseymuratori.com/blog_0035
@@ -6092,9 +6317,9 @@ static frame_stats mean_stable_interp_msad_8(
         ptr += stride;
     }
     
-    double st_msad = simd_sum_epu64(acc) / ((double)src_w * (double)(src_h - 10) * 32.0);
+    double st_msad = simd_hsum_epu64(acc) / ((double)src_w * (double)(src_h - 10) * 32.0);
     
-    return frame_stats(st_msad, simd_min_epu16(accl) / 32.0, simd_max_epu16(acch) / 32.0);
+    return frame_stats(st_msad, simd_hmin_epu16(accl) / 32.0, simd_hmax_epu16(acch) / 32.0);
 }
 
 static frame_stats mean_stable_interp_msad_16(
@@ -6182,9 +6407,9 @@ static frame_stats mean_stable_interp_msad_16(
         ptr += stride;
     }
     
-    double st_msad = simd_sum_epu64(acc) / ((double)src_w * (double)(src_h - 10) * 32.0);
+    double st_msad = simd_hsum_epu64(acc) / ((double)src_w * (double)(src_h - 10) * 32.0);
     
-    return frame_stats(st_msad, simd_min_epu32(accl) / 32.0, simd_max_epu32(acch) / 32.0);
+    return frame_stats(st_msad, simd_hmin_epu32(accl) / 32.0, simd_hmax_epu32(acch) / 32.0);
 }
 
 static frame_stats mean_stable_interp_msad_32(
@@ -6204,7 +6429,6 @@ static frame_stats mean_stable_interp_msad_32(
     const __m256d vmul0 = _mm256_set1_pd(1.0 / 32.0);
     const __m256d vmul1 = _mm256_set1_pd(-4.0 / 32.0);
     const __m256d vmul2 = _mm256_set1_pd(19.0 / 32.0);
-    const __m256d vabs = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7FFFFFFFFFFFFFFF));
     __m256d accl = _mm256_set1_pd(std::numeric_limits<double>::max());
     __m256d acch = _mm256_setzero_pd();
     __m256d acc = _mm256_setzero_pd();
@@ -6231,8 +6455,8 @@ static frame_stats mean_stable_interp_msad_32(
             temp1 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(pix08, 1)), vmul1, temp1);
             temp0 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(pix10, 0)), vmul0, temp0);
             temp1 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(pix10, 1)), vmul0, temp1);
-            temp0 = _mm256_and_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix05, 0))), vabs);
-            temp1 = _mm256_and_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix05, 1))), vabs);
+            temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix05, 0))));
+            temp1 = simd_abs_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix05, 1))));
             accl = _mm256_min_pd(temp0, accl);
             accl = _mm256_min_pd(temp1, accl);
             acch = _mm256_max_pd(temp0, acch);
@@ -6260,8 +6484,8 @@ static frame_stats mean_stable_interp_msad_32(
             temp1 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(pix08, 1)), vmul1, temp1);
             temp0 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(pix10, 0)), vmul0, temp0);
             temp1 = _mm256_fmadd_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(pix10, 1)), vmul0, temp1);
-            temp0 = _mm256_and_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix05, 0))), vabs);
-            temp1 = _mm256_and_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix05, 1))), vabs);
+            temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix05, 0))));
+            temp1 = simd_abs_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix05, 1))));
             accl = _mm256_min_pd(_mm256_blendv_pd(vmax, temp0, sub_mask0), accl);
             accl = _mm256_min_pd(_mm256_blendv_pd(vmax, temp1, sub_mask1), accl);
             acch = _mm256_max_pd(temp0, acch);
@@ -6272,9 +6496,9 @@ static frame_stats mean_stable_interp_msad_32(
         ptr += stride;
     }
     
-    double st_msad = simd_sum_pd(acc) / ((double)src_w * (double)(src_h - 10));
+    double st_msad = simd_hsum_pd(acc) / ((double)src_w * (double)(src_h - 10));
     
-    return frame_stats(st_msad, simd_min_pd(accl), simd_max_pd(acch));
+    return frame_stats(st_msad, simd_hmin_pd(accl), simd_hmax_pd(acch));
 }
 
 static frame_stats mean_top_bottom_msad_8(
@@ -6314,9 +6538,9 @@ static frame_stats mean_top_bottom_msad_8(
         ptr += stride * 2;
     }
     
-    double tb_msad = simd_sum_epu64(acc) / ((double)src_w * (double)(src_h / 2));
+    double tb_msad = simd_hsum_epu64(acc) / ((double)src_w * (double)(src_h / 2));
     
-    return frame_stats(tb_msad, simd_min_epu8(accl), simd_max_epu8(acch));
+    return frame_stats(tb_msad, simd_hmin_epu8(accl), simd_hmax_epu8(acch));
 }
 
 static frame_stats mean_top_bottom_msad_16(
@@ -6361,9 +6585,9 @@ static frame_stats mean_top_bottom_msad_16(
         ptr += stride * 2;
     }
     
-    double tb_msad = simd_sum_epu64(acc) / ((double)src_w * (double)(src_h / 2));
+    double tb_msad = simd_hsum_epu64(acc) / ((double)src_w * (double)(src_h / 2));
     
-    return frame_stats(tb_msad, simd_min_epu16(accl), simd_max_epu16(acch));
+    return frame_stats(tb_msad, simd_hmin_epu16(accl), simd_hmax_epu16(acch));
 }
 
 static frame_stats mean_top_bottom_msad_32(
@@ -6380,7 +6604,6 @@ static frame_stats mean_top_bottom_msad_32(
     __m256d sub_mask1 = _mm256_castsi256_pd(_mm256_cvtepi32_epi64(_mm256_extracti128_si256(tail_mask, 1)));
     
     const __m256d vmax = _mm256_set1_pd(std::numeric_limits<double>::max());
-    const __m256d vabs = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7FFFFFFFFFFFFFFF));
     __m256d accl = _mm256_set1_pd(std::numeric_limits<double>::max());
     __m256d acch = _mm256_setzero_pd();
     __m256d acc = _mm256_setzero_pd();
@@ -6392,8 +6615,8 @@ static frame_stats mean_top_bottom_msad_32(
             __m256 pix1 = _mm256_load_ps(ptr + stride * 1 + x);
             __m256d temp0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d temp1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
-            temp0 = _mm256_and_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))), vabs);
-            temp1 = _mm256_and_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))), vabs);
+            temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
+            temp1 = simd_abs_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))));
             accl = _mm256_min_pd(temp0, accl);
             accl = _mm256_min_pd(temp1, accl);
             acch = _mm256_max_pd(temp0, acch);
@@ -6406,8 +6629,8 @@ static frame_stats mean_top_bottom_msad_32(
             __m256 pix1 = _mm256_maskload_ps(ptr + stride * 1 + x, tail_mask);
             __m256d temp0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d temp1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
-            temp0 = _mm256_and_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))), vabs);
-            temp1 = _mm256_and_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))), vabs);
+            temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
+            temp1 = simd_abs_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))));
             accl = _mm256_min_pd(_mm256_blendv_pd(vmax, temp0, sub_mask0), accl);
             accl = _mm256_min_pd(_mm256_blendv_pd(vmax, temp1, sub_mask1), accl);
             acch = _mm256_max_pd(temp0, acch);
@@ -6418,9 +6641,9 @@ static frame_stats mean_top_bottom_msad_32(
         ptr += stride * 2;
     }
     
-    double tb_msad = simd_sum_pd(acc) / ((double)src_w * (double)(src_h / 2));
+    double tb_msad = simd_hsum_pd(acc) / ((double)src_w * (double)(src_h / 2));
     
-    return frame_stats(tb_msad, simd_min_pd(accl), simd_max_pd(acch));
+    return frame_stats(tb_msad, simd_hmin_pd(accl), simd_hmax_pd(acch));
 }
 
 static frame_stats mean_abs_diff_top_bottom_8(
@@ -6468,10 +6691,10 @@ static frame_stats mean_abs_diff_top_bottom_8(
         ptr += stride * 2;
     }
     
-    uint64_t even = simd_sum_epu64(acc0), odd = simd_sum_epu64(acc1);
+    uint64_t even = simd_hsum_epu64(acc0), odd = simd_hsum_epu64(acc1);
     double ad_mean = (std::max(even, odd) - std::min(even, odd)) / ((double)src_w * (double)(src_h / 2));
-    int accl = std::abs(simd_min_epu8(accl0) - simd_min_epu8(accl1));
-    int acch = std::abs(simd_max_epu8(acch0) - simd_max_epu8(acch1));
+    int accl = std::abs(simd_hmin_epu8(accl0) - simd_hmin_epu8(accl1));
+    int acch = std::abs(simd_hmax_epu8(acch0) - simd_hmax_epu8(acch1));
     
     return frame_stats(ad_mean, accl, acch);
 }
@@ -6529,10 +6752,10 @@ static frame_stats mean_abs_diff_top_bottom_16(
         ptr += stride * 2;
     }
     
-    uint64_t even = simd_sum_epu64(acc0), odd = simd_sum_epu64(acc1);
+    uint64_t even = simd_hsum_epu64(acc0), odd = simd_hsum_epu64(acc1);
     double ad_mean = (std::max(even, odd) - std::min(even, odd)) / ((double)src_w * (double)(src_h / 2));
-    int accl = std::abs(simd_min_epu16(accl0) - simd_min_epu16(accl1));
-    int acch = std::abs(simd_max_epu16(acch0) - simd_max_epu16(acch1));
+    int accl = std::abs(simd_hmin_epu16(accl0) - simd_hmin_epu16(accl1));
+    int acch = std::abs(simd_hmax_epu16(acch0) - simd_hmax_epu16(acch1));
     
     return frame_stats(ad_mean, accl, acch);
 }
@@ -6590,9 +6813,9 @@ static frame_stats mean_abs_diff_top_bottom_32(
         ptr += stride * 2;
     }
     
-    double ad_mean = std::abs(simd_sum_pd(acc0) - simd_sum_pd(acc1)) / ((double)src_w * (double)(src_h / 2));
-    double accl = std::abs((double)simd_min_ps(accl0) - (double)simd_min_ps(accl1));
-    double acch = std::abs((double)simd_max_ps(acch0) - (double)simd_max_ps(acch1));
+    double ad_mean = std::abs(simd_hsum_pd(acc0) - simd_hsum_pd(acc1)) / ((double)src_w * (double)(src_h / 2));
+    double accl = std::abs((double)simd_hmin_ps(accl0) - (double)simd_hmin_ps(accl1));
+    double acch = std::abs((double)simd_hmax_ps(acch0) - (double)simd_hmax_ps(acch1));
     
     return frame_stats(ad_mean, accl, acch);
 }
@@ -6783,7 +7006,6 @@ static double metric_relative_error(
     
     const __m256 vmin = _mm256_setzero_ps();
     const __m256 vmax = _mm256_set1_ps(1.0F);
-    const __m256d vabs = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7FFFFFFFFFFFFFFF));
     __m256d vthr = _mm256_set1_pd(thr);
     __m256d acc0 = _mm256_setzero_pd();
     __m256d acc1 = _mm256_setzero_pd();
@@ -6795,8 +7017,8 @@ static double metric_relative_error(
             __m256 pix1 = SIMD_CLAMP_PS(_mm256_load_ps(srcp1 + x), vmin, vmax);
             __m256d pix0_0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d pix0_1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
-            __m256d sub0 = _mm256_and_pd(_mm256_sub_pd(pix0_0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))), vabs);
-            __m256d sub1 = _mm256_and_pd(_mm256_sub_pd(pix0_1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))), vabs);
+            __m256d sub0 = simd_abs_pd(_mm256_sub_pd(pix0_0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
+            __m256d sub1 = simd_abs_pd(_mm256_sub_pd(pix0_1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))));
             sub0 = _mm256_and_pd(_mm256_cmp_pd(sub0, vthr, _CMP_GT_OQ), sub0);
             sub1 = _mm256_and_pd(_mm256_cmp_pd(sub1, vthr, _CMP_GT_OQ), sub1);
             acc0 = _mm256_fmadd_pd(sub0, sub0, acc0);
@@ -6809,8 +7031,8 @@ static double metric_relative_error(
             __m256 pix1 = SIMD_CLAMP_PS(_mm256_maskload_ps(srcp1 + x, tail_mask), vmin, vmax);
             __m256d pix0_0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d pix0_1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
-            __m256d sub0 = _mm256_and_pd(_mm256_sub_pd(pix0_0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))), vabs);
-            __m256d sub1 = _mm256_and_pd(_mm256_sub_pd(pix0_1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))), vabs);
+            __m256d sub0 = simd_abs_pd(_mm256_sub_pd(pix0_0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
+            __m256d sub1 = simd_abs_pd(_mm256_sub_pd(pix0_1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))));
             sub0 = _mm256_and_pd(_mm256_cmp_pd(sub0, vthr, _CMP_GT_OQ), sub0);
             sub1 = _mm256_and_pd(_mm256_cmp_pd(sub1, vthr, _CMP_GT_OQ), sub1);
             acc0 = _mm256_fmadd_pd(sub0, sub0, acc0);
@@ -6822,7 +7044,7 @@ static double metric_relative_error(
         srcp1 += stride;
     }
     
-    return std::sqrt(simd_sum_pd(acc0)) / std::max(std::sqrt(simd_sum_pd(acc1)), std::numeric_limits<double>::min());
+    return std::sqrt(simd_hsum_pd(acc0)) / std::max(std::sqrt(simd_hsum_pd(acc1)), std::numeric_limits<double>::min());
 }
 
 static double metric_rmse(
@@ -6837,7 +7059,6 @@ static double metric_rmse(
     
     const __m256 vmin = _mm256_setzero_ps();
     const __m256 vmax = _mm256_set1_ps(1.0F);
-    const __m256d vabs = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7FFFFFFFFFFFFFFF));
     __m256d vthr = _mm256_set1_pd(thr);
     __m256d acc = _mm256_setzero_pd();
     
@@ -6848,8 +7069,8 @@ static double metric_rmse(
             __m256 pix1 = SIMD_CLAMP_PS(_mm256_load_ps(srcp1 + x), vmin, vmax);
             __m256d temp0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d temp1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
-            temp0 = _mm256_and_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))), vabs);
-            temp1 = _mm256_and_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))), vabs);
+            temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
+            temp1 = simd_abs_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))));
             temp0 = _mm256_and_pd(_mm256_cmp_pd(temp0, vthr, _CMP_GT_OQ), temp0);
             temp1 = _mm256_and_pd(_mm256_cmp_pd(temp1, vthr, _CMP_GT_OQ), temp1);
             acc = _mm256_fmadd_pd(temp0, temp0, acc);
@@ -6860,8 +7081,8 @@ static double metric_rmse(
             __m256 pix1 = SIMD_CLAMP_PS(_mm256_maskload_ps(srcp1 + x, tail_mask), vmin, vmax);
             __m256d temp0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d temp1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
-            temp0 = _mm256_and_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))), vabs);
-            temp1 = _mm256_and_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))), vabs);
+            temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
+            temp1 = simd_abs_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))));
             temp0 = _mm256_and_pd(_mm256_cmp_pd(temp0, vthr, _CMP_GT_OQ), temp0);
             temp1 = _mm256_and_pd(_mm256_cmp_pd(temp1, vthr, _CMP_GT_OQ), temp1);
             acc = _mm256_fmadd_pd(temp0, temp0, acc);
@@ -6871,7 +7092,7 @@ static double metric_rmse(
         srcp1 += stride;
     }
     
-    return std::sqrt(simd_sum_pd(acc) / ((double)src_w * (double)src_h));
+    return std::sqrt(simd_hsum_pd(acc) / ((double)src_w * (double)src_h));
 }
 
 static double metric_psnr(
@@ -6886,7 +7107,6 @@ static double metric_psnr(
     
     const __m256 vmin = _mm256_setzero_ps();
     const __m256 vmax = _mm256_set1_ps(1.0F);
-    const __m256d vabs = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7FFFFFFFFFFFFFFF));
     __m256d vthr = _mm256_set1_pd(thr);
     __m256d acc = _mm256_setzero_pd();
     
@@ -6897,8 +7117,8 @@ static double metric_psnr(
             __m256 pix1 = SIMD_CLAMP_PS(_mm256_load_ps(srcp1 + x), vmin, vmax);
             __m256d temp0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d temp1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
-            temp0 = _mm256_and_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))), vabs);
-            temp1 = _mm256_and_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))), vabs);
+            temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
+            temp1 = simd_abs_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))));
             temp0 = _mm256_and_pd(_mm256_cmp_pd(temp0, vthr, _CMP_GT_OQ), temp0);
             temp1 = _mm256_and_pd(_mm256_cmp_pd(temp1, vthr, _CMP_GT_OQ), temp1);
             acc = _mm256_fmadd_pd(temp0, temp0, acc);
@@ -6909,8 +7129,8 @@ static double metric_psnr(
             __m256 pix1 = SIMD_CLAMP_PS(_mm256_maskload_ps(srcp1 + x, tail_mask), vmin, vmax);
             __m256d temp0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d temp1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
-            temp0 = _mm256_and_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))), vabs);
-            temp1 = _mm256_and_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))), vabs);
+            temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
+            temp1 = simd_abs_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))));
             temp0 = _mm256_and_pd(_mm256_cmp_pd(temp0, vthr, _CMP_GT_OQ), temp0);
             temp1 = _mm256_and_pd(_mm256_cmp_pd(temp1, vthr, _CMP_GT_OQ), temp1);
             acc = _mm256_fmadd_pd(temp0, temp0, acc);
@@ -6920,7 +7140,7 @@ static double metric_psnr(
         srcp1 += stride;
     }
     
-    return -10.0 * std::log10(std::max(simd_sum_pd(acc) / ((double)src_w * (double)src_h), std::numeric_limits<double>::min()));
+    return -10.0 * std::log10(std::max(simd_hsum_pd(acc) / ((double)src_w * (double)src_h), std::numeric_limits<double>::min()));
 }
 
 static double metric_msad(
@@ -6935,7 +7155,6 @@ static double metric_msad(
     
     const __m256 vmin = _mm256_setzero_ps();
     const __m256 vmax = _mm256_set1_ps(1.0F);
-    const __m256d vabs = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7FFFFFFFFFFFFFFF));
     __m256d vthr = _mm256_set1_pd(thr);
     __m256d acc = _mm256_setzero_pd();
     
@@ -6946,8 +7165,8 @@ static double metric_msad(
             __m256 pix1 = SIMD_CLAMP_PS(_mm256_load_ps(srcp1 + x), vmin, vmax);
             __m256d temp0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d temp1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
-            temp0 = _mm256_and_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))), vabs);
-            temp1 = _mm256_and_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))), vabs);
+            temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
+            temp1 = simd_abs_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))));
             temp0 = _mm256_and_pd(_mm256_cmp_pd(temp0, vthr, _CMP_GT_OQ), temp0);
             temp1 = _mm256_and_pd(_mm256_cmp_pd(temp1, vthr, _CMP_GT_OQ), temp1);
             acc = _mm256_add_pd(temp0, acc);
@@ -6958,8 +7177,8 @@ static double metric_msad(
             __m256 pix1 = SIMD_CLAMP_PS(_mm256_maskload_ps(srcp1 + x, tail_mask), vmin, vmax);
             __m256d temp0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d temp1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
-            temp0 = _mm256_and_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))), vabs);
-            temp1 = _mm256_and_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))), vabs);
+            temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
+            temp1 = simd_abs_pd(_mm256_sub_pd(temp1, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 1))));
             temp0 = _mm256_and_pd(_mm256_cmp_pd(temp0, vthr, _CMP_GT_OQ), temp0);
             temp1 = _mm256_and_pd(_mm256_cmp_pd(temp1, vthr, _CMP_GT_OQ), temp1);
             acc = _mm256_add_pd(temp0, acc);
@@ -6969,7 +7188,7 @@ static double metric_msad(
         srcp1 += stride;
     }
     
-    return simd_sum_pd(acc) / ((double)src_w * (double)src_h);
+    return simd_hsum_pd(acc) / ((double)src_w * (double)src_h);
 }
 
 static double metric_pearson(
@@ -7026,7 +7245,7 @@ static double metric_pearson(
         srcp1 += stride;
     }
     
-    return simd_sum_pd(acc0) / std::max(std::sqrt(simd_sum_pd(acc1) * simd_sum_pd(acc2)), std::numeric_limits<double>::min());
+    return simd_hsum_pd(acc0) / std::max(std::sqrt(simd_hsum_pd(acc1) * simd_hsum_pd(acc2)), std::numeric_limits<double>::min());
 }
 
 static inline double simd_mean_8x8_ps(
@@ -7048,7 +7267,7 @@ static inline double simd_mean_8x8_ps(
     temp = _mm256_add_pd(temp, _mm256_cvtps_pd(_mm256_extractf128_ps(row6, 1)));
     temp = _mm256_add_pd(temp, _mm256_cvtps_pd(_mm256_extractf128_ps(row7, 0)));
     temp = _mm256_add_pd(temp, _mm256_cvtps_pd(_mm256_extractf128_ps(row7, 1)));
-    return simd_sum_pd(temp) / 64.0;
+    return simd_hsum_pd(temp) / 64.0;
 }
 
 static inline double simd_variance_8x8_ps(
@@ -7087,7 +7306,7 @@ static inline double simd_variance_8x8_ps(
     acc = _mm256_fmadd_pd(temp, temp, acc);
     temp = _mm256_sub_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(row7, 1)), mean);
     acc = _mm256_fmadd_pd(temp, temp, acc);
-    return simd_sum_pd(acc) / 64.0;
+    return simd_hsum_pd(acc) / 64.0;
 }
 
 static inline double simd_covariance_8x8_ps(
@@ -7144,7 +7363,7 @@ static inline double simd_covariance_8x8_ps(
     temp0 = _mm256_sub_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(row0_7, 1)), mean0);
     temp1 = _mm256_sub_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(row1_7, 1)), mean1);
     acc = _mm256_fmadd_pd(temp0, temp1, acc);
-    return simd_sum_pd(acc) / 64.0;
+    return simd_hsum_pd(acc) / 64.0;
 }
 
 static double metric_ssim(
@@ -7966,8 +8185,8 @@ static void average_fields_top_8(
     }
     
     double div = (double)src_w * (double)(src_h / 2);
-    double mean0 = simd_sum_epu64(acc0) / div - shift;
-    double mean1 = simd_sum_epu64(acc1) / div - shift;
+    double mean0 = simd_hsum_epu64(acc0) / div - shift;
+    double mean1 = simd_hsum_epu64(acc1) / div - shift;
     if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
     if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
     
@@ -7977,7 +8196,7 @@ static void average_fields_top_8(
     
     for (int y = 0; y < src_h; y += 2) {
         for (int x = 0; x < src_w; x += 32) {
-            _mm256_stream_si256(ptrd + x, _mm256_load_si256((const __m256i*)(ptrs + x)));
+            _mm256_stream_si256((__m256i*)(ptrd + x), _mm256_load_si256((const __m256i*)(ptrs + x)));
             
             __m256i pix = _mm256_load_si256((const __m256i*)(ptrs + stride + x));
             __m256i pix0 = _mm256_unpacklo_epi8(pix, zero);
@@ -8006,7 +8225,7 @@ static void average_fields_top_8(
             temp3 = _mm256_fmadd_pd(_mm256_sub_pd(temp3, vshift), coef, vshift);
             pix1_0 = _mm256_setr_m128i(_mm256_cvtpd_epi32(temp0), _mm256_cvtpd_epi32(temp1));
             pix1_1 = _mm256_setr_m128i(_mm256_cvtpd_epi32(temp2), _mm256_cvtpd_epi32(temp3));
-            _mm256_stream_si256(ptrd + stride + x, simd_packus_x4_epi32_epu8(pix0_0, pix0_1, pix1_0, pix1_1));
+            _mm256_stream_si256((__m256i*)(ptrd + stride + x), simd_packus_x4_epi32_epu8(pix0_0, pix0_1, pix1_0, pix1_1));
         }
         ptrs += stride * 2;
         ptrd += stride * 2;
@@ -8049,8 +8268,8 @@ static void average_fields_bottom_8(
     }
     
     double div = (double)src_w * (double)(src_h / 2);
-    double mean0 = simd_sum_epu64(acc0) / div - shift;
-    double mean1 = simd_sum_epu64(acc1) / div - shift;
+    double mean0 = simd_hsum_epu64(acc0) / div - shift;
+    double mean1 = simd_hsum_epu64(acc1) / div - shift;
     if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
     if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
     
@@ -8088,9 +8307,9 @@ static void average_fields_bottom_8(
             temp3 = _mm256_fmadd_pd(_mm256_sub_pd(temp3, vshift), coef, vshift);
             pix1_0 = _mm256_setr_m128i(_mm256_cvtpd_epi32(temp0), _mm256_cvtpd_epi32(temp1));
             pix1_1 = _mm256_setr_m128i(_mm256_cvtpd_epi32(temp2), _mm256_cvtpd_epi32(temp3));
-            _mm256_stream_si256(ptrd + x, simd_packus_x4_epi32_epu8(pix0_0, pix0_1, pix1_0, pix1_1));
+            _mm256_stream_si256((__m256i*)(ptrd + x), simd_packus_x4_epi32_epu8(pix0_0, pix0_1, pix1_0, pix1_1));
             
-            _mm256_stream_si256(ptrd + stride + x, _mm256_load_si256((const __m256i*)(ptrs + stride + x)));
+            _mm256_stream_si256((__m256i*)(ptrd + stride + x), _mm256_load_si256((const __m256i*)(ptrs + stride + x)));
         }
         ptrs += stride * 2;
         ptrd += stride * 2;
@@ -8133,8 +8352,8 @@ static void average_fields_both_8(
     }
     
     double div = (double)src_w * (double)(src_h / 2);
-    double mean0 = simd_sum_epu64(acc0) / div - shift;
-    double mean1 = simd_sum_epu64(acc1) / div - shift;
+    double mean0 = simd_hsum_epu64(acc0) / div - shift;
+    double mean1 = simd_hsum_epu64(acc1) / div - shift;
     double coef = mean0 * (1.0 - weight) + mean1 * weight;
     if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
     if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
@@ -8173,7 +8392,7 @@ static void average_fields_both_8(
             temp3 = _mm256_fmadd_pd(_mm256_sub_pd(temp3, vshift), coef0, vshift);
             pix1_0 = _mm256_setr_m128i(_mm256_cvtpd_epi32(temp0), _mm256_cvtpd_epi32(temp1));
             pix1_1 = _mm256_setr_m128i(_mm256_cvtpd_epi32(temp2), _mm256_cvtpd_epi32(temp3));
-            _mm256_stream_si256(ptrd + x, simd_packus_x4_epi32_epu8(pix0_0, pix0_1, pix1_0, pix1_1));
+            _mm256_stream_si256((__m256i*)(ptrd + x), simd_packus_x4_epi32_epu8(pix0_0, pix0_1, pix1_0, pix1_1));
             
             pix = _mm256_load_si256((const __m256i*)(ptrs + stride + x));
             pix0 = _mm256_unpacklo_epi8(pix, zero);
@@ -8202,7 +8421,7 @@ static void average_fields_both_8(
             temp3 = _mm256_fmadd_pd(_mm256_sub_pd(temp3, vshift), coef1, vshift);
             pix1_0 = _mm256_setr_m128i(_mm256_cvtpd_epi32(temp0), _mm256_cvtpd_epi32(temp1));
             pix1_1 = _mm256_setr_m128i(_mm256_cvtpd_epi32(temp2), _mm256_cvtpd_epi32(temp3));
-            _mm256_stream_si256(ptrd + stride + x, simd_packus_x4_epi32_epu8(pix0_0, pix0_1, pix1_0, pix1_1));
+            _mm256_stream_si256((__m256i*)(ptrd + stride + x), simd_packus_x4_epi32_epu8(pix0_0, pix0_1, pix1_0, pix1_1));
         }
         ptrs += stride * 2;
         ptrd += stride * 2;
@@ -8254,8 +8473,8 @@ static void average_fields_top_16(
     }
     
     double div = (double)src_w * (double)(src_h / 2);
-    double mean0 = simd_sum_epu64(acc0) / div - shift;
-    double mean1 = simd_sum_epu64(acc1) / div - shift;
+    double mean0 = simd_hsum_epu64(acc0) / div - shift;
+    double mean1 = simd_hsum_epu64(acc1) / div - shift;
     if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
     if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
     
@@ -8266,7 +8485,7 @@ static void average_fields_top_16(
     
     for (int y = 0; y < src_h; y += 2) {
         for (int x = 0; x < src_w; x += 16) {
-            _mm256_stream_si256(ptrd + x, _mm256_load_si256((const __m256i*)(ptrs + x)));
+            _mm256_stream_si256((__m256i*)(ptrd + x), _mm256_load_si256((const __m256i*)(ptrs + x)));
             
             __m256i pix = _mm256_load_si256((const __m256i*)(ptrs + stride + x));
             __m256i pix0 = _mm256_unpacklo_epi16(pix, zero);
@@ -8281,7 +8500,7 @@ static void average_fields_top_16(
             temp3 = _mm256_fmadd_pd(_mm256_sub_pd(temp3, vshift), coef, vshift);
             pix0 = _mm256_setr_m128i(_mm256_cvtpd_epi32(temp0), _mm256_cvtpd_epi32(temp1));
             pix1 = _mm256_setr_m128i(_mm256_cvtpd_epi32(temp2), _mm256_cvtpd_epi32(temp3));
-            _mm256_stream_si256(ptrd + stride + x, _mm256_min_epu16(_mm256_packus_epi32(pix0, pix1), vmax));
+            _mm256_stream_si256((__m256i*)(ptrd + stride + x), _mm256_min_epu16(_mm256_packus_epi32(pix0, pix1), vmax));
         }
         ptrs += stride * 2;
         ptrd += stride * 2;
@@ -8333,8 +8552,8 @@ static void average_fields_bottom_16(
     }
     
     double div = (double)src_w * (double)(src_h / 2);
-    double mean0 = simd_sum_epu64(acc0) / div - shift;
-    double mean1 = simd_sum_epu64(acc1) / div - shift;
+    double mean0 = simd_hsum_epu64(acc0) / div - shift;
+    double mean1 = simd_hsum_epu64(acc1) / div - shift;
     if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
     if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
     
@@ -8358,9 +8577,9 @@ static void average_fields_bottom_16(
             temp3 = _mm256_fmadd_pd(_mm256_sub_pd(temp3, vshift), coef, vshift);
             pix0 = _mm256_setr_m128i(_mm256_cvtpd_epi32(temp0), _mm256_cvtpd_epi32(temp1));
             pix1 = _mm256_setr_m128i(_mm256_cvtpd_epi32(temp2), _mm256_cvtpd_epi32(temp3));
-            _mm256_stream_si256(ptrd + x, _mm256_min_epu16(_mm256_packus_epi32(pix0, pix1), vmax));
+            _mm256_stream_si256((__m256i*)(ptrd + x), _mm256_min_epu16(_mm256_packus_epi32(pix0, pix1), vmax));
             
-            _mm256_stream_si256(ptrd + stride + x, _mm256_load_si256((const __m256i*)(ptrs + stride + x)));
+            _mm256_stream_si256((__m256i*)(ptrd + stride + x), _mm256_load_si256((const __m256i*)(ptrs + stride + x)));
         }
         ptrs += stride * 2;
         ptrd += stride * 2;
@@ -8412,8 +8631,8 @@ static void average_fields_both_16(
     }
     
     double div = (double)src_w * (double)(src_h / 2);
-    double mean0 = simd_sum_epu64(acc0) / div - shift;
-    double mean1 = simd_sum_epu64(acc1) / div - shift;
+    double mean0 = simd_hsum_epu64(acc0) / div - shift;
+    double mean1 = simd_hsum_epu64(acc1) / div - shift;
     double coef = mean0 * (1.0 - weight) + mean1 * weight;
     if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
     if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
@@ -8439,7 +8658,7 @@ static void average_fields_both_16(
             temp3 = _mm256_fmadd_pd(_mm256_sub_pd(temp3, vshift), coef0, vshift);
             pix0 = _mm256_setr_m128i(_mm256_cvtpd_epi32(temp0), _mm256_cvtpd_epi32(temp1));
             pix1 = _mm256_setr_m128i(_mm256_cvtpd_epi32(temp2), _mm256_cvtpd_epi32(temp3));
-            _mm256_stream_si256(ptrd + x, _mm256_min_epu16(_mm256_packus_epi32(pix0, pix1), vmax));
+            _mm256_stream_si256((__m256i*)(ptrd + x), _mm256_min_epu16(_mm256_packus_epi32(pix0, pix1), vmax));
             
             pix = _mm256_load_si256((const __m256i*)(ptrs + stride + x));
             pix0 = _mm256_unpacklo_epi16(pix, zero);
@@ -8454,7 +8673,7 @@ static void average_fields_both_16(
             temp3 = _mm256_fmadd_pd(_mm256_sub_pd(temp3, vshift), coef1, vshift);
             pix0 = _mm256_setr_m128i(_mm256_cvtpd_epi32(temp0), _mm256_cvtpd_epi32(temp1));
             pix1 = _mm256_setr_m128i(_mm256_cvtpd_epi32(temp2), _mm256_cvtpd_epi32(temp3));
-            _mm256_stream_si256(ptrd + stride + x, _mm256_min_epu16(_mm256_packus_epi32(pix0, pix1), vmax));
+            _mm256_stream_si256((__m256i*)(ptrd + stride + x), _mm256_min_epu16(_mm256_packus_epi32(pix0, pix1), vmax));
         }
         ptrs += stride * 2;
         ptrd += stride * 2;
@@ -8501,8 +8720,8 @@ static void average_fields_top_32(
     }
     
     double div = (double)src_w * (double)(src_h / 2);
-    double mean0 = simd_sum_pd(acc0) / div - shift;
-    double mean1 = simd_sum_pd(acc1) / div - shift;
+    double mean0 = simd_hsum_pd(acc0) / div - shift;
+    double mean1 = simd_hsum_pd(acc1) / div - shift;
     if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
     if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
     
@@ -8577,8 +8796,8 @@ static void average_fields_bottom_32(
     }
     
     double div = (double)src_w * (double)(src_h / 2);
-    double mean0 = simd_sum_pd(acc0) / div - shift;
-    double mean1 = simd_sum_pd(acc1) / div - shift;
+    double mean0 = simd_hsum_pd(acc0) / div - shift;
+    double mean1 = simd_hsum_pd(acc1) / div - shift;
     if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
     if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
     
@@ -8653,8 +8872,8 @@ static void average_fields_both_32(
     }
     
     double div = (double)src_w * (double)(src_h / 2);
-    double mean0 = simd_sum_pd(acc0) / div - shift;
-    double mean1 = simd_sum_pd(acc1) / div - shift;
+    double mean0 = simd_hsum_pd(acc0) / div - shift;
+    double mean1 = simd_hsum_pd(acc1) / div - shift;
     double coef = mean0 * (1.0 - weight) + mean1 * weight;
     if (mean0 == 0.0) mean0 = std::numeric_limits<double>::min();
     if (mean1 == 0.0) mean1 = std::numeric_limits<double>::min();
@@ -9270,12 +9489,12 @@ static inline __m256i simd_mulhi_epu32(__m256i a, __m256i b) noexcept {
 }
 
 // Approximation of unsigned integer division via multiplication and bit shift with one iteration of result refinement.
-// "x" is the dividend, "y" is the divisor, "z" is the magic number (2 ** 32 / y).
-// Since signed multiplication and comparison are used, the result and divisor must be less than 2 ** 31.
+// "x" is the dividend, "y" is the divisor, "z" is the "magic" number (2^32 / y).
+// Since signed multiplication and comparison are used, the result and divisor must be less than 2^31.
 static inline __m256i simd_magic_div_epu32(__m256i x, __m256i y, __m256i z) noexcept {
     __m256i temp = simd_mulhi_epu32(x, z);
     __m256i mask = _mm256_cmpgt_epi32(y, _mm256_sub_epi32(x, _mm256_mullo_epi32(temp, y)));
-    return _mm256_blendv_epi8(_mm256_add_epi32(temp, _mm256_set1_epi32(1)), temp, mask);
+    return _mm256_add_epi32(temp, _mm256_andnot_si256(mask, _mm256_set1_epi32(1)));
 }
 
 static void unsharp_box_blur_vertical_8(
@@ -10527,7 +10746,6 @@ static void unsharp_mask_32(
     
     __m256 vstr = _mm256_set1_ps(strength / 128.0F);
     __m256 vthr = _mm256_set1_ps(threshold / 255.0F);
-    __m256 vabs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     
     for (int y = 0; y < src_h; y++) {
         int x = 0;
@@ -10536,7 +10754,7 @@ static void unsharp_mask_32(
             __m256 pix1 = _mm256_load_ps(ptrd + x);
             __m256 diff = _mm256_sub_ps(pix0, pix1);
             __m256 temp = _mm256_fmadd_ps(diff, vstr, pix0);
-            temp = _mm256_blendv_ps(pix0, temp, _mm256_cmp_ps(_mm256_and_ps(diff, vabs), vthr, _CMP_GT_OQ));
+            temp = _mm256_blendv_ps(pix0, temp, _mm256_cmp_ps(simd_abs_ps(diff), vthr, _CMP_GT_OQ));
             _mm256_stream_ps(ptrd + x, temp);
         }
         if (tail) {
@@ -10544,7 +10762,7 @@ static void unsharp_mask_32(
             __m256 pix1 = _mm256_maskload_ps(ptrd + x, tail_mask);
             __m256 diff = _mm256_sub_ps(pix0, pix1);
             __m256 temp = _mm256_fmadd_ps(diff, vstr, pix0);
-            temp = _mm256_blendv_ps(pix0, temp, _mm256_cmp_ps(_mm256_and_ps(diff, vabs), vthr, _CMP_GT_OQ));
+            temp = _mm256_blendv_ps(pix0, temp, _mm256_cmp_ps(simd_abs_ps(diff), vthr, _CMP_GT_OQ));
             _mm256_stream_ps(ptrd + x, temp);
         }
         ptrs += stride;
@@ -20884,7 +21102,6 @@ static void remove_grain_mode05_32(
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 pix0_0 = _mm256_loadu_ps(ptrs - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs - stride + x);
     __m256 pix0_2 = _mm256_loadu_ps(ptrs - stride + x + 1);
@@ -20898,10 +21115,10 @@ static void remove_grain_mode05_32(
     __m256 c1 = _mm256_max_ps(_mm256_min_ps(pix1_1, _mm256_max_ps(pix0_1, pix2_1)), _mm256_min_ps(pix0_1, pix2_1));
     __m256 c2 = _mm256_max_ps(_mm256_min_ps(pix1_1, _mm256_max_ps(pix0_2, pix2_0)), _mm256_min_ps(pix0_2, pix2_0));
     __m256 c3 = _mm256_max_ps(_mm256_min_ps(pix1_1, _mm256_max_ps(pix1_0, pix1_2)), _mm256_min_ps(pix1_0, pix1_2));
-    __m256 d0 = _mm256_and_ps(_mm256_sub_ps(pix1_1, c0), v_abs);
-    __m256 d1 = _mm256_and_ps(_mm256_sub_ps(pix1_1, c1), v_abs);
-    __m256 d2 = _mm256_and_ps(_mm256_sub_ps(pix1_1, c2), v_abs);
-    __m256 d3 = _mm256_and_ps(_mm256_sub_ps(pix1_1, c3), v_abs);
+    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, c0));
+    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, c1));
+    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, c2));
+    __m256 d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, c3));
     __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
     __m256 temp = _mm256_blendv_ps(c0, c2, _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c1, _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
@@ -20996,7 +21213,6 @@ static void remove_grain_mode06_32(
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 pix0_0 = _mm256_loadu_ps(ptrs - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs - stride + x);
     __m256 pix0_2 = _mm256_loadu_ps(ptrs - stride + x + 1);
@@ -21018,13 +21234,13 @@ static void remove_grain_mode06_32(
     __m256 c1 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal1), mil1);
     __m256 c2 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal2), mil2);
     __m256 c3 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal3), mil3);
-    __m256 d0 = _mm256_and_ps(_mm256_sub_ps(pix1_1, c0), v_abs);
+    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, c0));
     d0 = _mm256_add_ps(_mm256_add_ps(d0, d0), _mm256_sub_ps(mal0, mil0));
-    __m256 d1 = _mm256_and_ps(_mm256_sub_ps(pix1_1, c1), v_abs);
+    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, c1));
     d1 = _mm256_add_ps(_mm256_add_ps(d1, d1), _mm256_sub_ps(mal1, mil1));
-    __m256 d2 = _mm256_and_ps(_mm256_sub_ps(pix1_1, c2), v_abs);
+    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, c2));
     d2 = _mm256_add_ps(_mm256_add_ps(d2, d2), _mm256_sub_ps(mal2, mil2));
-    __m256 d3 = _mm256_and_ps(_mm256_sub_ps(pix1_1, c3), v_abs);
+    __m256 d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, c3));
     d3 = _mm256_add_ps(_mm256_add_ps(d3, d3), _mm256_sub_ps(mal3, mil3));
     __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
     __m256 temp = _mm256_blendv_ps(c0, c2, _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
@@ -21120,7 +21336,6 @@ static void remove_grain_mode07_32(
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 pix0_0 = _mm256_loadu_ps(ptrs - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs - stride + x);
     __m256 pix0_2 = _mm256_loadu_ps(ptrs - stride + x + 1);
@@ -21142,13 +21357,13 @@ static void remove_grain_mode07_32(
     __m256 c1 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal1), mil1);
     __m256 c2 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal2), mil2);
     __m256 c3 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal3), mil3);
-    __m256 d0 = _mm256_and_ps(_mm256_sub_ps(pix1_1, c0), v_abs);
+    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, c0));
     d0 = _mm256_add_ps(d0, _mm256_sub_ps(mal0, mil0));
-    __m256 d1 = _mm256_and_ps(_mm256_sub_ps(pix1_1, c1), v_abs);
+    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, c1));
     d1 = _mm256_add_ps(d1, _mm256_sub_ps(mal1, mil1));
-    __m256 d2 = _mm256_and_ps(_mm256_sub_ps(pix1_1, c2), v_abs);
+    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, c2));
     d2 = _mm256_add_ps(d2, _mm256_sub_ps(mal2, mil2));
-    __m256 d3 = _mm256_and_ps(_mm256_sub_ps(pix1_1, c3), v_abs);
+    __m256 d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, c3));
     d3 = _mm256_add_ps(d3, _mm256_sub_ps(mal3, mil3));
     __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
     __m256 temp = _mm256_blendv_ps(c0, c2, _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
@@ -21244,7 +21459,6 @@ static void remove_grain_mode08_32(
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 pix0_0 = _mm256_loadu_ps(ptrs - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs - stride + x);
     __m256 pix0_2 = _mm256_loadu_ps(ptrs - stride + x + 1);
@@ -21267,13 +21481,13 @@ static void remove_grain_mode08_32(
     __m256 c2 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal2), mil2);
     __m256 c3 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal3), mil3);
     __m256 d0 = _mm256_sub_ps(mal0, mil0);
-    d0 = _mm256_add_ps(_mm256_and_ps(_mm256_sub_ps(pix1_1, c0), v_abs), _mm256_add_ps(d0, d0));
+    d0 = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(pix1_1, c0)), _mm256_add_ps(d0, d0));
     __m256 d1 = _mm256_sub_ps(mal1, mil1);
-    d1 = _mm256_add_ps(_mm256_and_ps(_mm256_sub_ps(pix1_1, c1), v_abs), _mm256_add_ps(d1, d1));
+    d1 = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(pix1_1, c1)), _mm256_add_ps(d1, d1));
     __m256 d2 = _mm256_sub_ps(mal2, mil2);
-    d2 = _mm256_add_ps(_mm256_and_ps(_mm256_sub_ps(pix1_1, c2), v_abs), _mm256_add_ps(d2, d2));
+    d2 = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(pix1_1, c2)), _mm256_add_ps(d2, d2));
     __m256 d3 = _mm256_sub_ps(mal3, mil3);
-    d3 = _mm256_add_ps(_mm256_and_ps(_mm256_sub_ps(pix1_1, c3), v_abs), _mm256_add_ps(d3, d3));
+    d3 = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(pix1_1, c3)), _mm256_add_ps(d3, d3));
     __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
     __m256 temp = _mm256_blendv_ps(c0, c2, _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c1, _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
@@ -21456,7 +21670,6 @@ static void remove_grain_mode10_32(
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 pix0_0 = _mm256_loadu_ps(ptrs - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs - stride + x);
     __m256 pix0_2 = _mm256_loadu_ps(ptrs - stride + x + 1);
@@ -21466,14 +21679,14 @@ static void remove_grain_mode10_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
-    __m256 d0 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix0_0), v_abs);
-    __m256 d1 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix0_1), v_abs);
-    __m256 d2 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix0_2), v_abs);
-    __m256 d3 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix1_0), v_abs);
-    __m256 d4 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix1_2), v_abs);
-    __m256 d5 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix2_0), v_abs);
-    __m256 d6 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix2_1), v_abs);
-    __m256 d7 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix2_2), v_abs);
+    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_0));
+    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_1));
+    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_2));
+    __m256 d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_0));
+    __m256 d4 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_2));
+    __m256 d5 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_0));
+    __m256 d6 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_1));
+    __m256 d7 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_2));
     __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
     mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mind, d4), d5), d6), d7);
     __m256 temp = _mm256_blendv_ps(pix1_0, pix1_2, _mm256_cmp_ps(mind, d4, _CMP_EQ_OQ));
@@ -21677,16 +21890,15 @@ static void remove_grain_mode13_32(
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 pix0_0 = _mm256_loadu_ps(ptrs - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs - stride + x);
     __m256 pix0_2 = _mm256_loadu_ps(ptrs - stride + x + 1);
     __m256 pix2_0 = _mm256_loadu_ps(ptrs + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
-    __m256 d0 = _mm256_and_ps(_mm256_sub_ps(pix0_0, pix2_2), v_abs);
-    __m256 d1 = _mm256_and_ps(_mm256_sub_ps(pix0_1, pix2_1), v_abs);
-    __m256 d2 = _mm256_and_ps(_mm256_sub_ps(pix0_2, pix2_0), v_abs);
+    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix0_0, pix2_2));
+    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix0_1, pix2_1));
+    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix0_2, pix2_0));
     __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), d2);
     __m256 temp = simd_avg_ps(pix0_0, pix2_2);
     temp = _mm256_blendv_ps(temp, simd_avg_ps(pix0_2, pix2_0), _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
@@ -21949,7 +22161,6 @@ static void remove_grain_mode18_32(
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 pix0_0 = _mm256_loadu_ps(ptrs - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs - stride + x);
     __m256 pix0_2 = _mm256_loadu_ps(ptrs - stride + x + 1);
@@ -21967,14 +22178,14 @@ static void remove_grain_mode18_32(
     __m256 mil2 = _mm256_min_ps(pix0_2, pix2_0);
     __m256 mal3 = _mm256_max_ps(pix1_0, pix1_2);
     __m256 mil3 = _mm256_min_ps(pix1_0, pix1_2);
-    __m256 d0 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix0_0), v_abs);
-    d0 = _mm256_max_ps(d0, _mm256_and_ps(_mm256_sub_ps(pix1_1, pix2_2), v_abs));
-    __m256 d1 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix0_1), v_abs);
-    d1 = _mm256_max_ps(d1, _mm256_and_ps(_mm256_sub_ps(pix1_1, pix2_1), v_abs));
-    __m256 d2 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix0_2), v_abs);
-    d2 = _mm256_max_ps(d2, _mm256_and_ps(_mm256_sub_ps(pix1_1, pix2_0), v_abs));
-    __m256 d3 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix1_0), v_abs);
-    d3 = _mm256_max_ps(d3, _mm256_and_ps(_mm256_sub_ps(pix1_1, pix1_2), v_abs));
+    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_0));
+    d0 = _mm256_max_ps(d0, simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_2)));
+    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_1));
+    d1 = _mm256_max_ps(d1, simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_1)));
+    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_2));
+    d2 = _mm256_max_ps(d2, simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_0)));
+    __m256 d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_0));
+    d3 = _mm256_max_ps(d3, simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_2)));
     __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
     __m256 temp = _mm256_max_ps(_mm256_min_ps(pix1_1, mal0), mil0);
     temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(pix1_1, mal2), mil2), _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
@@ -24195,7 +24406,6 @@ static void repair_mode05_32(
     const float* ptrs0 = (const float*)srcp0;
     const float* ptrs1 = (const float*)srcp1;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 orig = _mm256_loadu_ps(ptrs0 + x);
     __m256 pix0_0 = _mm256_loadu_ps(ptrs1 - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs1 - stride + x);
@@ -24218,10 +24428,10 @@ static void repair_mode05_32(
     __m256 c1 = _mm256_max_ps(_mm256_min_ps(orig, mal1), mil1);
     __m256 c2 = _mm256_max_ps(_mm256_min_ps(orig, mal2), mil2);
     __m256 c3 = _mm256_max_ps(_mm256_min_ps(orig, mal3), mil3);
-    __m256 d0 = _mm256_and_ps(_mm256_sub_ps(orig, c0), v_abs);
-    __m256 d1 = _mm256_and_ps(_mm256_sub_ps(orig, c1), v_abs);
-    __m256 d2 = _mm256_and_ps(_mm256_sub_ps(orig, c2), v_abs);
-    __m256 d3 = _mm256_and_ps(_mm256_sub_ps(orig, c3), v_abs);
+    __m256 d0 = simd_abs_ps(_mm256_sub_ps(orig, c0));
+    __m256 d1 = simd_abs_ps(_mm256_sub_ps(orig, c1));
+    __m256 d2 = simd_abs_ps(_mm256_sub_ps(orig, c2));
+    __m256 d3 = simd_abs_ps(_mm256_sub_ps(orig, c3));
     __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
     __m256 temp = _mm256_blendv_ps(c0, c2, _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c1, _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
@@ -24321,7 +24531,6 @@ static void repair_mode06_32(
     const float* ptrs0 = (const float*)srcp0;
     const float* ptrs1 = (const float*)srcp1;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 orig = _mm256_loadu_ps(ptrs0 + x);
     __m256 pix0_0 = _mm256_loadu_ps(ptrs1 - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs1 - stride + x);
@@ -24344,13 +24553,13 @@ static void repair_mode06_32(
     __m256 c1 = _mm256_max_ps(_mm256_min_ps(orig, mal1), mil1);
     __m256 c2 = _mm256_max_ps(_mm256_min_ps(orig, mal2), mil2);
     __m256 c3 = _mm256_max_ps(_mm256_min_ps(orig, mal3), mil3);
-    __m256 d0 = _mm256_and_ps(_mm256_sub_ps(orig, c0), v_abs);
+    __m256 d0 = simd_abs_ps(_mm256_sub_ps(orig, c0));
     d0 = _mm256_add_ps(_mm256_add_ps(d0, d0), _mm256_sub_ps(mal0, mil0));
-    __m256 d1 = _mm256_and_ps(_mm256_sub_ps(orig, c1), v_abs);
+    __m256 d1 = simd_abs_ps(_mm256_sub_ps(orig, c1));
     d1 = _mm256_add_ps(_mm256_add_ps(d1, d1), _mm256_sub_ps(mal1, mil1));
-    __m256 d2 = _mm256_and_ps(_mm256_sub_ps(orig, c2), v_abs);
+    __m256 d2 = simd_abs_ps(_mm256_sub_ps(orig, c2));
     d2 = _mm256_add_ps(_mm256_add_ps(d2, d2), _mm256_sub_ps(mal2, mil2));
-    __m256 d3 = _mm256_and_ps(_mm256_sub_ps(orig, c3), v_abs);
+    __m256 d3 = simd_abs_ps(_mm256_sub_ps(orig, c3));
     d3 = _mm256_add_ps(_mm256_add_ps(d3, d3), _mm256_sub_ps(mal3, mil3));
     __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
     __m256 temp = _mm256_blendv_ps(c0, c2, _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
@@ -24451,7 +24660,6 @@ static void repair_mode07_32(
     const float* ptrs0 = (const float*)srcp0;
     const float* ptrs1 = (const float*)srcp1;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 orig = _mm256_loadu_ps(ptrs0 + x);
     __m256 pix0_0 = _mm256_loadu_ps(ptrs1 - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs1 - stride + x);
@@ -24474,13 +24682,13 @@ static void repair_mode07_32(
     __m256 c1 = _mm256_max_ps(_mm256_min_ps(orig, mal1), mil1);
     __m256 c2 = _mm256_max_ps(_mm256_min_ps(orig, mal2), mil2);
     __m256 c3 = _mm256_max_ps(_mm256_min_ps(orig, mal3), mil3);
-    __m256 d0 = _mm256_and_ps(_mm256_sub_ps(orig, c0), v_abs);
+    __m256 d0 = simd_abs_ps(_mm256_sub_ps(orig, c0));
     d0 = _mm256_add_ps(d0, _mm256_sub_ps(mal0, mil0));
-    __m256 d1 = _mm256_and_ps(_mm256_sub_ps(orig, c1), v_abs);
+    __m256 d1 = simd_abs_ps(_mm256_sub_ps(orig, c1));
     d1 = _mm256_add_ps(d1, _mm256_sub_ps(mal1, mil1));
-    __m256 d2 = _mm256_and_ps(_mm256_sub_ps(orig, c2), v_abs);
+    __m256 d2 = simd_abs_ps(_mm256_sub_ps(orig, c2));
     d2 = _mm256_add_ps(d2, _mm256_sub_ps(mal2, mil2));
-    __m256 d3 = _mm256_and_ps(_mm256_sub_ps(orig, c3), v_abs);
+    __m256 d3 = simd_abs_ps(_mm256_sub_ps(orig, c3));
     d3 = _mm256_add_ps(d3, _mm256_sub_ps(mal3, mil3));
     __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
     __m256 temp = _mm256_blendv_ps(c0, c2, _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
@@ -24581,7 +24789,6 @@ static void repair_mode08_32(
     const float* ptrs0 = (const float*)srcp0;
     const float* ptrs1 = (const float*)srcp1;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 orig = _mm256_loadu_ps(ptrs0 + x);
     __m256 pix0_0 = _mm256_loadu_ps(ptrs1 - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs1 - stride + x);
@@ -24605,13 +24812,13 @@ static void repair_mode08_32(
     __m256 c2 = _mm256_max_ps(_mm256_min_ps(orig, mal2), mil2);
     __m256 c3 = _mm256_max_ps(_mm256_min_ps(orig, mal3), mil3);
     __m256 d0 = _mm256_sub_ps(mal0, mil0);
-    d0 = _mm256_add_ps(_mm256_and_ps(_mm256_sub_ps(orig, c0), v_abs), _mm256_add_ps(d0, d0));
+    d0 = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(orig, c0)), _mm256_add_ps(d0, d0));
     __m256 d1 = _mm256_sub_ps(mal1, mil1);
-    d1 = _mm256_add_ps(_mm256_and_ps(_mm256_sub_ps(orig, c1), v_abs), _mm256_add_ps(d1, d1));
+    d1 = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(orig, c1)), _mm256_add_ps(d1, d1));
     __m256 d2 = _mm256_sub_ps(mal2, mil2);
-    d2 = _mm256_add_ps(_mm256_and_ps(_mm256_sub_ps(orig, c2), v_abs), _mm256_add_ps(d2, d2));
+    d2 = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(orig, c2)), _mm256_add_ps(d2, d2));
     __m256 d3 = _mm256_sub_ps(mal3, mil3);
-    d3 = _mm256_add_ps(_mm256_and_ps(_mm256_sub_ps(orig, c3), v_abs), _mm256_add_ps(d3, d3));
+    d3 = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(orig, c3)), _mm256_add_ps(d3, d3));
     __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
     __m256 temp = _mm256_blendv_ps(c0, c2, _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c1, _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
@@ -24809,7 +25016,6 @@ static void repair_mode10_32(
     const float* ptrs0 = (const float*)srcp0;
     const float* ptrs1 = (const float*)srcp1;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 orig = _mm256_loadu_ps(ptrs0 + x);
     __m256 pix0_0 = _mm256_loadu_ps(ptrs1 - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs1 - stride + x);
@@ -24820,15 +25026,15 @@ static void repair_mode10_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs1 + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
-    __m256 d0 = _mm256_and_ps(_mm256_sub_ps(orig, pix0_0), v_abs);
-    __m256 d1 = _mm256_and_ps(_mm256_sub_ps(orig, pix0_1), v_abs);
-    __m256 d2 = _mm256_and_ps(_mm256_sub_ps(orig, pix0_2), v_abs);
-    __m256 d3 = _mm256_and_ps(_mm256_sub_ps(orig, pix1_0), v_abs);
-    __m256 d4 = _mm256_and_ps(_mm256_sub_ps(orig, pix1_2), v_abs);
-    __m256 d5 = _mm256_and_ps(_mm256_sub_ps(orig, pix2_0), v_abs);
-    __m256 d6 = _mm256_and_ps(_mm256_sub_ps(orig, pix2_1), v_abs);
-    __m256 d7 = _mm256_and_ps(_mm256_sub_ps(orig, pix2_2), v_abs);
-    __m256 d8 = _mm256_and_ps(_mm256_sub_ps(orig, pix1_1), v_abs);
+    __m256 d0 = simd_abs_ps(_mm256_sub_ps(orig, pix0_0));
+    __m256 d1 = simd_abs_ps(_mm256_sub_ps(orig, pix0_1));
+    __m256 d2 = simd_abs_ps(_mm256_sub_ps(orig, pix0_2));
+    __m256 d3 = simd_abs_ps(_mm256_sub_ps(orig, pix1_0));
+    __m256 d4 = simd_abs_ps(_mm256_sub_ps(orig, pix1_2));
+    __m256 d5 = simd_abs_ps(_mm256_sub_ps(orig, pix2_0));
+    __m256 d6 = simd_abs_ps(_mm256_sub_ps(orig, pix2_1));
+    __m256 d7 = simd_abs_ps(_mm256_sub_ps(orig, pix2_2));
+    __m256 d8 = simd_abs_ps(_mm256_sub_ps(orig, pix1_1));
     __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3), d4);
     mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mind, d5), d6), d7), d8);
     __m256 temp = _mm256_blendv_ps(pix1_0, pix1_1, _mm256_cmp_ps(mind, d8, _CMP_EQ_OQ));
@@ -25142,7 +25348,6 @@ static void repair_mode15_32(
     const float* ptrs0 = (const float*)srcp0;
     const float* ptrs1 = (const float*)srcp1;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 orig = _mm256_loadu_ps(ptrs0 + x);
     __m256 pix0_0 = _mm256_loadu_ps(ptrs1 - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs1 - stride + x);
@@ -25162,13 +25367,13 @@ static void repair_mode15_32(
     __m256 mal3 = _mm256_max_ps(pix1_0, pix1_2);
     __m256 mil3 = _mm256_min_ps(pix1_0, pix1_2);
     __m256 d0 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal0), mil0);
-    d0 = _mm256_and_ps(_mm256_sub_ps(pix1_1, d0), v_abs);
+    d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, d0));
     __m256 d1 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal1), mil1);
-    d1 = _mm256_and_ps(_mm256_sub_ps(pix1_1, d1), v_abs);
+    d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, d1));
     __m256 d2 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal2), mil2);
-    d2 = _mm256_and_ps(_mm256_sub_ps(pix1_1, d2), v_abs);
+    d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, d2));
     __m256 d3 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal3), mil3);
-    d3 = _mm256_and_ps(_mm256_sub_ps(pix1_1, d3), v_abs);
+    d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, d3));
     __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
     mal0 = _mm256_max_ps(mal0, pix1_1);
     mil0 = _mm256_min_ps(mil0, pix1_1);
@@ -25295,7 +25500,6 @@ static void repair_mode16_32(
     const float* ptrs0 = (const float*)srcp0;
     const float* ptrs1 = (const float*)srcp1;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 orig = _mm256_loadu_ps(ptrs0 + x);
     __m256 pix0_0 = _mm256_loadu_ps(ptrs1 - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs1 - stride + x);
@@ -25315,16 +25519,16 @@ static void repair_mode16_32(
     __m256 mal3 = _mm256_max_ps(pix1_0, pix1_2);
     __m256 mil3 = _mm256_min_ps(pix1_0, pix1_2);
     __m256 d0 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal0), mil0);
-    d0 = _mm256_and_ps(_mm256_sub_ps(pix1_1, d0), v_abs);
+    d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, d0));
     d0 = _mm256_add_ps(_mm256_add_ps(d0, d0), _mm256_sub_ps(mal0, mil0));
     __m256 d1 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal1), mil1);
-    d1 = _mm256_and_ps(_mm256_sub_ps(pix1_1, d1), v_abs);
+    d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, d1));
     d1 = _mm256_add_ps(_mm256_add_ps(d1, d1), _mm256_sub_ps(mal1, mil1));
     __m256 d2 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal2), mil2);
-    d2 = _mm256_and_ps(_mm256_sub_ps(pix1_1, d2), v_abs);
+    d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, d2));
     d2 = _mm256_add_ps(_mm256_add_ps(d2, d2), _mm256_sub_ps(mal2, mil2));
     __m256 d3 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal3), mil3);
-    d3 = _mm256_and_ps(_mm256_sub_ps(pix1_1, d3), v_abs);
+    d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, d3));
     d3 = _mm256_add_ps(_mm256_add_ps(d3, d3), _mm256_sub_ps(mal3, mil3));
     __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
     mal0 = _mm256_max_ps(mal0, pix1_1);
@@ -25521,7 +25725,6 @@ static void repair_mode18_32(
     const float* ptrs0 = (const float*)srcp0;
     const float* ptrs1 = (const float*)srcp1;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 orig = _mm256_loadu_ps(ptrs0 + x);
     __m256 pix0_0 = _mm256_loadu_ps(ptrs1 - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs1 - stride + x);
@@ -25532,14 +25735,14 @@ static void repair_mode18_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs1 + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
-    __m256 d0 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix0_0), v_abs);
-    d0 = _mm256_max_ps(d0, _mm256_and_ps(_mm256_sub_ps(pix1_1, pix2_2), v_abs));
-    __m256 d1 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix0_1), v_abs);
-    d1 = _mm256_max_ps(d1, _mm256_and_ps(_mm256_sub_ps(pix1_1, pix2_1), v_abs));
-    __m256 d2 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix0_2), v_abs);
-    d2 = _mm256_max_ps(d2, _mm256_and_ps(_mm256_sub_ps(pix1_1, pix2_0), v_abs));
-    __m256 d3 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix1_0), v_abs);
-    d3 = _mm256_max_ps(d3, _mm256_and_ps(_mm256_sub_ps(pix1_1, pix1_2), v_abs));
+    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_0));
+    d0 = _mm256_max_ps(d0, simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_2)));
+    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_1));
+    d1 = _mm256_max_ps(d1, simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_1)));
+    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_2));
+    d2 = _mm256_max_ps(d2, simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_0)));
+    __m256 d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_0));
+    d3 = _mm256_max_ps(d3, simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_2)));
     __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
     __m256 mal0 = _mm256_max_ps(_mm256_max_ps(pix0_0, pix2_2), pix1_1);
     __m256 mil0 = _mm256_min_ps(_mm256_min_ps(pix0_0, pix2_2), pix1_1);
@@ -25624,7 +25827,6 @@ static void repair_mode19_32(
     const float* ptrs0 = (const float*)srcp0;
     const float* ptrs1 = (const float*)srcp1;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 orig = _mm256_loadu_ps(ptrs0 + x);
     __m256 pix0_0 = _mm256_loadu_ps(ptrs1 - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs1 - stride + x);
@@ -25635,14 +25837,14 @@ static void repair_mode19_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs1 + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
-    __m256 d0 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix0_0), v_abs);
-    __m256 d1 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix0_1), v_abs);
-    __m256 d2 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix0_2), v_abs);
-    __m256 d3 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix1_0), v_abs);
-    __m256 d4 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix1_2), v_abs);
-    __m256 d5 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix2_0), v_abs);
-    __m256 d6 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix2_1), v_abs);
-    __m256 d7 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix2_2), v_abs);
+    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_0));
+    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_1));
+    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_2));
+    __m256 d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_0));
+    __m256 d4 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_2));
+    __m256 d5 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_0));
+    __m256 d6 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_1));
+    __m256 d7 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_2));
     __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
     mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mind, d4), d5), d6), d7);
     __m256 temp = _mm256_min_ps(orig, _mm256_add_ps(pix1_1, mind));
@@ -25740,7 +25942,6 @@ static void repair_mode20_32(
     const float* ptrs0 = (const float*)srcp0;
     const float* ptrs1 = (const float*)srcp1;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 orig = _mm256_loadu_ps(ptrs0 + x);
     __m256 pix0_0 = _mm256_loadu_ps(ptrs1 - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs1 - stride + x);
@@ -25751,14 +25952,14 @@ static void repair_mode20_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs1 + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
-    __m256 d0 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix0_0), v_abs);
-    __m256 d1 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix0_1), v_abs);
-    __m256 d2 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix0_2), v_abs);
-    __m256 d3 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix1_0), v_abs);
-    __m256 d4 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix1_2), v_abs);
-    __m256 d5 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix2_0), v_abs);
-    __m256 d6 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix2_1), v_abs);
-    __m256 d7 = _mm256_and_ps(_mm256_sub_ps(pix1_1, pix2_2), v_abs);
+    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_0));
+    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_1));
+    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_2));
+    __m256 d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_0));
+    __m256 d4 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_2));
+    __m256 d5 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_0));
+    __m256 d6 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_1));
+    __m256 d7 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_2));
     __m256 maxd = _mm256_max_ps(d0, d1);
     __m256 mind = _mm256_min_ps(d0, d1);
     maxd = _mm256_max_ps(_mm256_min_ps(maxd, d2), mind);
@@ -25948,7 +26149,6 @@ static void repair_mode22_32(
     const float* ptrs0 = (const float*)srcp0;
     const float* ptrs1 = (const float*)srcp1;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 orig = _mm256_loadu_ps(ptrs0 + x);
     __m256 pix0_0 = _mm256_loadu_ps(ptrs1 - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs1 - stride + x);
@@ -25959,14 +26159,14 @@ static void repair_mode22_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs1 + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
-    __m256 d0 = _mm256_and_ps(_mm256_sub_ps(orig, pix0_0), v_abs);
-    __m256 d1 = _mm256_and_ps(_mm256_sub_ps(orig, pix0_1), v_abs);
-    __m256 d2 = _mm256_and_ps(_mm256_sub_ps(orig, pix0_2), v_abs);
-    __m256 d3 = _mm256_and_ps(_mm256_sub_ps(orig, pix1_0), v_abs);
-    __m256 d4 = _mm256_and_ps(_mm256_sub_ps(orig, pix1_2), v_abs);
-    __m256 d5 = _mm256_and_ps(_mm256_sub_ps(orig, pix2_0), v_abs);
-    __m256 d6 = _mm256_and_ps(_mm256_sub_ps(orig, pix2_1), v_abs);
-    __m256 d7 = _mm256_and_ps(_mm256_sub_ps(orig, pix2_2), v_abs);
+    __m256 d0 = simd_abs_ps(_mm256_sub_ps(orig, pix0_0));
+    __m256 d1 = simd_abs_ps(_mm256_sub_ps(orig, pix0_1));
+    __m256 d2 = simd_abs_ps(_mm256_sub_ps(orig, pix0_2));
+    __m256 d3 = simd_abs_ps(_mm256_sub_ps(orig, pix1_0));
+    __m256 d4 = simd_abs_ps(_mm256_sub_ps(orig, pix1_2));
+    __m256 d5 = simd_abs_ps(_mm256_sub_ps(orig, pix2_0));
+    __m256 d6 = simd_abs_ps(_mm256_sub_ps(orig, pix2_1));
+    __m256 d7 = simd_abs_ps(_mm256_sub_ps(orig, pix2_2));
     __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
     mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mind, d4), d5), d6), d7);
     __m256 temp = _mm256_min_ps(pix1_1, _mm256_add_ps(orig, mind));
@@ -26064,7 +26264,6 @@ static void repair_mode23_32(
     const float* ptrs0 = (const float*)srcp0;
     const float* ptrs1 = (const float*)srcp1;
     float* ptrd = (float*)dstp;
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256 orig = _mm256_loadu_ps(ptrs0 + x);
     __m256 pix0_0 = _mm256_loadu_ps(ptrs1 - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs1 - stride + x);
@@ -26075,14 +26274,14 @@ static void repair_mode23_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs1 + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
-    __m256 d0 = _mm256_and_ps(_mm256_sub_ps(orig, pix0_0), v_abs);
-    __m256 d1 = _mm256_and_ps(_mm256_sub_ps(orig, pix0_1), v_abs);
-    __m256 d2 = _mm256_and_ps(_mm256_sub_ps(orig, pix0_2), v_abs);
-    __m256 d3 = _mm256_and_ps(_mm256_sub_ps(orig, pix1_0), v_abs);
-    __m256 d4 = _mm256_and_ps(_mm256_sub_ps(orig, pix1_2), v_abs);
-    __m256 d5 = _mm256_and_ps(_mm256_sub_ps(orig, pix2_0), v_abs);
-    __m256 d6 = _mm256_and_ps(_mm256_sub_ps(orig, pix2_1), v_abs);
-    __m256 d7 = _mm256_and_ps(_mm256_sub_ps(orig, pix2_2), v_abs);
+    __m256 d0 = simd_abs_ps(_mm256_sub_ps(orig, pix0_0));
+    __m256 d1 = simd_abs_ps(_mm256_sub_ps(orig, pix0_1));
+    __m256 d2 = simd_abs_ps(_mm256_sub_ps(orig, pix0_2));
+    __m256 d3 = simd_abs_ps(_mm256_sub_ps(orig, pix1_0));
+    __m256 d4 = simd_abs_ps(_mm256_sub_ps(orig, pix1_2));
+    __m256 d5 = simd_abs_ps(_mm256_sub_ps(orig, pix2_0));
+    __m256 d6 = simd_abs_ps(_mm256_sub_ps(orig, pix2_1));
+    __m256 d7 = simd_abs_ps(_mm256_sub_ps(orig, pix2_2));
     __m256 maxd = _mm256_max_ps(d0, d1);
     __m256 mind = _mm256_min_ps(d0, d1);
     maxd = _mm256_max_ps(_mm256_min_ps(maxd, d2), mind);
@@ -28014,7 +28213,6 @@ static void convolution_3x3_32(
     __m256 weight2_1 = _mm256_set1_ps(weights[7]);
     __m256 weight2_2 = _mm256_set1_ps(weights[8]);
     __m256 v_div = _mm256_set1_ps(div);
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256i left_idx = _mm256_setr_epi32(0, 0, 1, 2, 3, 4, 5, 6);
     
     int32_t right_arr[8];
@@ -28039,7 +28237,7 @@ static void convolution_3x3_32(
     acc = _mm256_fmadd_ps(pix2_1, weight2_1, acc);
     acc = _mm256_fmadd_ps(pix2_2, weight2_2, acc);
     acc = _mm256_div_ps(acc, v_div);
-    if (!sat) acc = _mm256_and_ps(v_abs, acc);
+    if (!sat) acc = simd_abs_ps(acc);
     _mm256_stream_ps(ptrd, acc);
     
     for (x = 8; x < mod8_w; x += 8) {
@@ -28059,7 +28257,7 @@ static void convolution_3x3_32(
         acc = _mm256_fmadd_ps(pix2_1, weight2_1, acc);
         acc = _mm256_fmadd_ps(pix2_2, weight2_2, acc);
         acc = _mm256_div_ps(acc, v_div);
-        if (!sat) acc = _mm256_and_ps(v_abs, acc);
+        if (!sat) acc = simd_abs_ps(acc);
         _mm256_stream_ps(ptrd + x, acc);
     }
     
@@ -28079,7 +28277,7 @@ static void convolution_3x3_32(
     acc = _mm256_fmadd_ps(pix2_1, weight2_1, acc);
     acc = _mm256_fmadd_ps(pix2_2, weight2_2, acc);
     acc = _mm256_div_ps(acc, v_div);
-    if (!sat) acc = _mm256_and_ps(v_abs, acc);
+    if (!sat) acc = simd_abs_ps(acc);
     _mm256_stream_ps(ptrd + x, acc);
     
     ptrs += stride;
@@ -28105,7 +28303,7 @@ static void convolution_3x3_32(
         acc = _mm256_fmadd_ps(pix2_1, weight2_1, acc);
         acc = _mm256_fmadd_ps(pix2_2, weight2_2, acc);
         acc = _mm256_div_ps(acc, v_div);
-        if (!sat) acc = _mm256_and_ps(v_abs, acc);
+        if (!sat) acc = simd_abs_ps(acc);
         _mm256_stream_ps(ptrd, acc);
         
         for (x = 8; x < mod8_w; x += 8) {
@@ -28128,7 +28326,7 @@ static void convolution_3x3_32(
             acc = _mm256_fmadd_ps(pix2_1, weight2_1, acc);
             acc = _mm256_fmadd_ps(pix2_2, weight2_2, acc);
             acc = _mm256_div_ps(acc, v_div);
-            if (!sat) acc = _mm256_and_ps(v_abs, acc);
+            if (!sat) acc = simd_abs_ps(acc);
             _mm256_stream_ps(ptrd + x, acc);
         }
         
@@ -28151,7 +28349,7 @@ static void convolution_3x3_32(
         acc = _mm256_fmadd_ps(pix2_1, weight2_1, acc);
         acc = _mm256_fmadd_ps(pix2_2, weight2_2, acc);
         acc = _mm256_div_ps(acc, v_div);
-        if (!sat) acc = _mm256_and_ps(v_abs, acc);
+        if (!sat) acc = simd_abs_ps(acc);
         _mm256_stream_ps(ptrd + x, acc);
         
         ptrs += stride;
@@ -28174,7 +28372,7 @@ static void convolution_3x3_32(
     acc = _mm256_fmadd_ps(pix1_1, weight2_1, acc);
     acc = _mm256_fmadd_ps(pix1_2, weight2_2, acc);
     acc = _mm256_div_ps(acc, v_div);
-    if (!sat) acc = _mm256_and_ps(v_abs, acc);
+    if (!sat) acc = simd_abs_ps(acc);
     _mm256_stream_ps(ptrd, acc);
     
     for (x = 8; x < mod8_w; x += 8) {
@@ -28194,7 +28392,7 @@ static void convolution_3x3_32(
         acc = _mm256_fmadd_ps(pix1_1, weight2_1, acc);
         acc = _mm256_fmadd_ps(pix1_2, weight2_2, acc);
         acc = _mm256_div_ps(acc, v_div);
-        if (!sat) acc = _mm256_and_ps(v_abs, acc);
+        if (!sat) acc = simd_abs_ps(acc);
         _mm256_stream_ps(ptrd + x, acc);
     }
     
@@ -28214,7 +28412,7 @@ static void convolution_3x3_32(
     acc = _mm256_fmadd_ps(pix1_1, weight2_1, acc);
     acc = _mm256_fmadd_ps(pix1_2, weight2_2, acc);
     acc = _mm256_div_ps(acc, v_div);
-    if (!sat) acc = _mm256_and_ps(v_abs, acc);
+    if (!sat) acc = simd_abs_ps(acc);
     _mm256_stream_ps(ptrd + x, acc);
     _mm_sfence();
 }
@@ -28413,7 +28611,6 @@ static void convolution_vertical_32(
     __m256i tail_mask = _mm256_loadu_si256((const __m256i*)mask_arr);
     
     __m256 v_div = _mm256_set1_ps(div);
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     
     __m256 pix, acc;
     
@@ -28427,7 +28624,7 @@ static void convolution_vertical_32(
                 acc = _mm256_fmadd_ps(pix, _mm256_set1_ps(weights[i]), acc);
             }
             acc = _mm256_div_ps(acc, v_div);
-            if (!sat) acc = _mm256_and_ps(v_abs, acc);
+            if (!sat) acc = simd_abs_ps(acc);
             _mm256_stream_ps(ptrd + x, acc);
         }
         if (tail) {
@@ -28438,7 +28635,7 @@ static void convolution_vertical_32(
                 acc = _mm256_fmadd_ps(pix, _mm256_set1_ps(weights[i]), acc);
             }
             acc = _mm256_div_ps(acc, v_div);
-            if (!sat) acc = _mm256_and_ps(v_abs, acc);
+            if (!sat) acc = simd_abs_ps(acc);
             _mm256_stream_ps(ptrd + x, acc);
         }
         ptrd += stride;
@@ -28587,7 +28784,6 @@ static void convolution_horizontal_32(
     }
     
     __m256 v_div = _mm256_set1_ps(div);
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     
     __m256 pix, acc;
     
@@ -28601,7 +28797,7 @@ static void convolution_horizontal_32(
                 acc = _mm256_fmadd_ps(pix, _mm256_set1_ps(weights[i]), acc);
             }
             acc = _mm256_div_ps(acc, v_div);
-            if (!sat) acc = _mm256_and_ps(v_abs, acc);
+            if (!sat) acc = simd_abs_ps(acc);
             _mm256_store_ps(buf1 + x * 8, acc);
         }
         transpose_square_from_buf_ps(buf1, ptrd, stride, src_w);
@@ -28618,7 +28814,7 @@ static void convolution_horizontal_32(
                 acc = _mm256_fmadd_ps(pix, _mm256_set1_ps(weights[i]), acc);
             }
             acc = _mm256_div_ps(acc, v_div);
-            if (!sat) acc = _mm256_and_ps(v_abs, acc);
+            if (!sat) acc = simd_abs_ps(acc);
             _mm256_store_ps(buf1 + x * 8, acc);
         }
         transpose_square_from_buf_with_tail_ps(buf1, ptrd, stride, src_w, tail);
@@ -29868,7 +30064,6 @@ static void convolution_hprewitt_32(
     __m256i tail_mask_1 = _mm256_loadu_si256((const __m256i*)(mask_arr + 1));
     
     __m256 v_two = _mm256_set1_ps(2.0F);
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x80000000));
     __m256i left_idx = _mm256_setr_epi32(0, 0, 1, 2, 3, 4, 5, 6);
     
     int32_t right_arr[8];
@@ -29884,13 +30079,13 @@ static void convolution_hprewitt_32(
     pix2_2 = _mm256_loadu_ps(ptrs + stride + 1);
     pix1_0 = _mm256_permutevar8x32_ps(pix1_1, left_idx);
     pix2_0 = _mm256_permutevar8x32_ps(pix2_1, left_idx);
-    acc0 = _mm256_add_ps(_mm256_mul_ps(pix1_1, v_two), _mm256_xor_ps(_mm256_mul_ps(pix2_1, v_two), v_abs));
-    acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix2_2, v_abs)));
-    acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_2, _mm256_xor_ps(pix2_0, v_abs)));
-    acc1 = _mm256_add_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_xor_ps(_mm256_mul_ps(pix1_2, v_two), v_abs));
-    acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix2_2, v_abs)));
-    acc1 = _mm256_add_ps(acc1, _mm256_add_ps(_mm256_xor_ps(pix1_2, v_abs), pix2_0));
-    acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
+    acc0 = _mm256_sub_ps(_mm256_mul_ps(pix1_1, v_two), _mm256_mul_ps(pix2_1, v_two));
+    acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_0, pix2_2));
+    acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_2, pix2_0));
+    acc1 = _mm256_sub_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_mul_ps(pix1_2, v_two));
+    acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix1_0, pix2_2));
+    acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix2_0, pix1_2));
+    acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
     _mm256_stream_ps(ptrd, acc0);
     
     for (x = 8; x < mod8_w; x += 8) {
@@ -29900,13 +30095,13 @@ static void convolution_hprewitt_32(
         pix2_0 = _mm256_loadu_ps(ptrs + stride + x - 1);
         pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
         pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
-        acc0 = _mm256_add_ps(_mm256_mul_ps(pix1_1, v_two), _mm256_xor_ps(_mm256_mul_ps(pix2_1, v_two), v_abs));
-        acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix2_2, v_abs)));
-        acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_2, _mm256_xor_ps(pix2_0, v_abs)));
-        acc1 = _mm256_add_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_xor_ps(_mm256_mul_ps(pix1_2, v_two), v_abs));
-        acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix2_2, v_abs)));
-        acc1 = _mm256_add_ps(acc1, _mm256_add_ps(_mm256_xor_ps(pix1_2, v_abs), pix2_0));
-        acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
+        acc0 = _mm256_sub_ps(_mm256_mul_ps(pix1_1, v_two), _mm256_mul_ps(pix2_1, v_two));
+        acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_0, pix2_2));
+        acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_2, pix2_0));
+        acc1 = _mm256_sub_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_mul_ps(pix1_2, v_two));
+        acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix1_0, pix2_2));
+        acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix2_0, pix1_2));
+        acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
         _mm256_stream_ps(ptrd + x, acc0);
     }
     
@@ -29916,13 +30111,13 @@ static void convolution_hprewitt_32(
     pix2_1 = _mm256_maskload_ps(ptrs + stride + x, tail_mask_1);
     pix1_2 = _mm256_permutevar8x32_ps(pix1_1, right_idx);
     pix2_2 = _mm256_permutevar8x32_ps(pix2_1, right_idx);
-    acc0 = _mm256_add_ps(_mm256_mul_ps(pix1_1, v_two), _mm256_xor_ps(_mm256_mul_ps(pix2_1, v_two), v_abs));
-    acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix2_2, v_abs)));
-    acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_2, _mm256_xor_ps(pix2_0, v_abs)));
-    acc1 = _mm256_add_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_xor_ps(_mm256_mul_ps(pix1_2, v_two), v_abs));
-    acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix2_2, v_abs)));
-    acc1 = _mm256_add_ps(acc1, _mm256_add_ps(_mm256_xor_ps(pix1_2, v_abs), pix2_0));
-    acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
+    acc0 = _mm256_sub_ps(_mm256_mul_ps(pix1_1, v_two), _mm256_mul_ps(pix2_1, v_two));
+    acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_0, pix2_2));
+    acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_2, pix2_0));
+    acc1 = _mm256_sub_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_mul_ps(pix1_2, v_two));
+    acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix1_0, pix2_2));
+    acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix2_0, pix1_2));
+    acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
     _mm256_stream_ps(ptrd + x, acc0);
     
     ptrs += stride;
@@ -29938,13 +30133,13 @@ static void convolution_hprewitt_32(
         pix0_0 = _mm256_permutevar8x32_ps(pix0_1, left_idx);
         pix1_0 = _mm256_permutevar8x32_ps(pix1_1, left_idx);
         pix2_0 = _mm256_permutevar8x32_ps(pix2_1, left_idx);
-        acc0 = _mm256_add_ps(_mm256_mul_ps(pix0_1, v_two), _mm256_xor_ps(_mm256_mul_ps(pix2_1, v_two), v_abs));
-        acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_0, _mm256_xor_ps(pix2_2, v_abs)));
-        acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_2, _mm256_xor_ps(pix2_0, v_abs)));
-        acc1 = _mm256_add_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_xor_ps(_mm256_mul_ps(pix1_2, v_two), v_abs));
-        acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_0, _mm256_xor_ps(pix2_2, v_abs)));
-        acc1 = _mm256_add_ps(acc1, _mm256_add_ps(_mm256_xor_ps(pix0_2, v_abs), pix2_0));
-        acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
+        acc0 = _mm256_sub_ps(_mm256_mul_ps(pix0_1, v_two), _mm256_mul_ps(pix2_1, v_two));
+        acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_0, pix2_2));
+        acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_2, pix2_0));
+        acc1 = _mm256_sub_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_mul_ps(pix1_2, v_two));
+        acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_0, pix2_2));
+        acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix2_0, pix0_2));
+        acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
         _mm256_stream_ps(ptrd, acc0);
         
         for (x = 8; x < mod8_w; x += 8) {
@@ -29956,13 +30151,13 @@ static void convolution_hprewitt_32(
             pix2_0 = _mm256_loadu_ps(ptrs + stride + x - 1);
             pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
             pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
-            acc0 = _mm256_add_ps(_mm256_mul_ps(pix0_1, v_two), _mm256_xor_ps(_mm256_mul_ps(pix2_1, v_two), v_abs));
-            acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_0, _mm256_xor_ps(pix2_2, v_abs)));
-            acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_2, _mm256_xor_ps(pix2_0, v_abs)));
-            acc1 = _mm256_add_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_xor_ps(_mm256_mul_ps(pix1_2, v_two), v_abs));
-            acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_0, _mm256_xor_ps(pix2_2, v_abs)));
-            acc1 = _mm256_add_ps(acc1, _mm256_add_ps(_mm256_xor_ps(pix0_2, v_abs), pix2_0));
-            acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
+            acc0 = _mm256_sub_ps(_mm256_mul_ps(pix0_1, v_two), _mm256_mul_ps(pix2_1, v_two));
+            acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_0, pix2_2));
+            acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_2, pix2_0));
+            acc1 = _mm256_sub_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_mul_ps(pix1_2, v_two));
+            acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_0, pix2_2));
+            acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix2_0, pix0_2));
+            acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
             _mm256_stream_ps(ptrd + x, acc0);
         }
         
@@ -29975,13 +30170,13 @@ static void convolution_hprewitt_32(
         pix0_2 = _mm256_permutevar8x32_ps(pix0_1, right_idx);
         pix1_2 = _mm256_permutevar8x32_ps(pix1_1, right_idx);
         pix2_2 = _mm256_permutevar8x32_ps(pix2_1, right_idx);
-        acc0 = _mm256_add_ps(_mm256_mul_ps(pix0_1, v_two), _mm256_xor_ps(_mm256_mul_ps(pix2_1, v_two), v_abs));
-        acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_0, _mm256_xor_ps(pix2_2, v_abs)));
-        acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_2, _mm256_xor_ps(pix2_0, v_abs)));
-        acc1 = _mm256_add_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_xor_ps(_mm256_mul_ps(pix1_2, v_two), v_abs));
-        acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_0, _mm256_xor_ps(pix2_2, v_abs)));
-        acc1 = _mm256_add_ps(acc1, _mm256_add_ps(_mm256_xor_ps(pix0_2, v_abs), pix2_0));
-        acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
+        acc0 = _mm256_sub_ps(_mm256_mul_ps(pix0_1, v_two), _mm256_mul_ps(pix2_1, v_two));
+        acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_0, pix2_2));
+        acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_2, pix2_0));
+        acc1 = _mm256_sub_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_mul_ps(pix1_2, v_two));
+        acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_0, pix2_2));
+        acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix2_0, pix0_2));
+        acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
         _mm256_stream_ps(ptrd + x, acc0);
         
         ptrs += stride;
@@ -29994,13 +30189,13 @@ static void convolution_hprewitt_32(
     pix1_2 = _mm256_loadu_ps(ptrs + 1);
     pix0_0 = _mm256_permutevar8x32_ps(pix0_1, left_idx);
     pix1_0 = _mm256_permutevar8x32_ps(pix1_1, left_idx);
-    acc0 = _mm256_add_ps(_mm256_mul_ps(pix0_1, v_two), _mm256_xor_ps(_mm256_mul_ps(pix1_1, v_two), v_abs));
-    acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_0, _mm256_xor_ps(pix1_2, v_abs)));
-    acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_2, _mm256_xor_ps(pix1_0, v_abs)));
-    acc1 = _mm256_add_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_xor_ps(_mm256_mul_ps(pix1_2, v_two), v_abs));
-    acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_0, _mm256_xor_ps(pix1_2, v_abs)));
-    acc1 = _mm256_add_ps(acc1, _mm256_add_ps(_mm256_xor_ps(pix0_2, v_abs), pix1_0));
-    acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
+    acc0 = _mm256_sub_ps(_mm256_mul_ps(pix0_1, v_two), _mm256_mul_ps(pix1_1, v_two));
+    acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_0, pix1_2));
+    acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_2, pix1_0));
+    acc1 = _mm256_sub_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_mul_ps(pix1_2, v_two));
+    acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_0, pix1_2));
+    acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix1_0, pix0_2));
+    acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
     _mm256_stream_ps(ptrd, acc0);
     
     for (x = 8; x < mod8_w; x += 8) {
@@ -30010,13 +30205,13 @@ static void convolution_hprewitt_32(
         pix1_0 = _mm256_loadu_ps(ptrs + x - 1);
         pix1_1 = _mm256_loadu_ps(ptrs + x);
         pix1_2 = _mm256_loadu_ps(ptrs + x + 1);
-        acc0 = _mm256_add_ps(_mm256_mul_ps(pix0_1, v_two), _mm256_xor_ps(_mm256_mul_ps(pix1_1, v_two), v_abs));
-        acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_0, _mm256_xor_ps(pix1_2, v_abs)));
-        acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_2, _mm256_xor_ps(pix1_0, v_abs)));
-        acc1 = _mm256_add_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_xor_ps(_mm256_mul_ps(pix1_2, v_two), v_abs));
-        acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_0, _mm256_xor_ps(pix1_2, v_abs)));
-        acc1 = _mm256_add_ps(acc1, _mm256_add_ps(_mm256_xor_ps(pix0_2, v_abs), pix1_0));
-        acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
+        acc0 = _mm256_sub_ps(_mm256_mul_ps(pix0_1, v_two), _mm256_mul_ps(pix1_1, v_two));
+        acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_0, pix1_2));
+        acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_2, pix1_0));
+        acc1 = _mm256_sub_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_mul_ps(pix1_2, v_two));
+        acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_0, pix1_2));
+        acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix1_0, pix0_2));
+        acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
         _mm256_stream_ps(ptrd + x, acc0);
     }
     
@@ -30026,13 +30221,13 @@ static void convolution_hprewitt_32(
     pix1_1 = _mm256_maskload_ps(ptrs + x, tail_mask_1);
     pix0_2 = _mm256_permutevar8x32_ps(pix0_1, right_idx);
     pix1_2 = _mm256_permutevar8x32_ps(pix1_1, right_idx);
-    acc0 = _mm256_add_ps(_mm256_mul_ps(pix0_1, v_two), _mm256_xor_ps(_mm256_mul_ps(pix1_1, v_two), v_abs));
-    acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_0, _mm256_xor_ps(pix1_2, v_abs)));
-    acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_2, _mm256_xor_ps(pix1_0, v_abs)));
-    acc1 = _mm256_add_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_xor_ps(_mm256_mul_ps(pix1_2, v_two), v_abs));
-    acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_0, _mm256_xor_ps(pix1_2, v_abs)));
-    acc1 = _mm256_add_ps(acc1, _mm256_add_ps(_mm256_xor_ps(pix0_2, v_abs), pix1_0));
-    acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
+    acc0 = _mm256_sub_ps(_mm256_mul_ps(pix0_1, v_two), _mm256_mul_ps(pix1_1, v_two));
+    acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_0, pix1_2));
+    acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_2, pix1_0));
+    acc1 = _mm256_sub_ps(_mm256_mul_ps(pix1_0, v_two), _mm256_mul_ps(pix1_2, v_two));
+    acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_0, pix1_2));
+    acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix1_0, pix0_2));
+    acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
     _mm256_stream_ps(ptrd + x, acc0);
     _mm_sfence();
 }
@@ -31082,7 +31277,6 @@ static void convolution_prewitt_32(
     __m256i tail_mask_0 = _mm256_loadu_si256((const __m256i*)mask_arr);
     __m256i tail_mask_1 = _mm256_loadu_si256((const __m256i*)(mask_arr + 1));
     
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x80000000));
     __m256i left_idx = _mm256_setr_epi32(0, 0, 1, 2, 3, 4, 5, 6);
     
     int32_t right_arr[8];
@@ -31098,20 +31292,20 @@ static void convolution_prewitt_32(
     pix2_2 = _mm256_loadu_ps(ptrs + stride + 1);
     pix1_0 = _mm256_permutevar8x32_ps(pix1_1, left_idx);
     pix2_0 = _mm256_permutevar8x32_ps(pix2_1, left_idx);
-    acc0 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix2_2, v_abs));
-    acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_1, _mm256_xor_ps(pix2_1, v_abs)));
-    acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-    acc1 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix2_2, v_abs));
-    acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix1_1, _mm256_xor_ps(pix2_1, v_abs)));
-    acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix1_2, _mm256_xor_ps(pix2_0, v_abs)));
-    acc2 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix2_2, v_abs));
-    acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-    acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix2_0, _mm256_xor_ps(pix1_2, v_abs)));
-    acc3 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs));
-    acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix2_0, _mm256_xor_ps(pix1_2, v_abs)));
-    acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix2_1, _mm256_xor_ps(pix1_1, v_abs)));
-    acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
-    acc0 = _mm256_max_ps(acc0, _mm256_max_ps(_mm256_andnot_ps(v_abs, acc2), _mm256_andnot_ps(v_abs, acc3)));
+    acc0 = _mm256_sub_ps(pix1_0, pix2_2);
+    acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_1, pix2_1));
+    acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_0, pix1_2));
+    acc1 = _mm256_sub_ps(pix1_0, pix2_2);
+    acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix1_1, pix2_1));
+    acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix1_2, pix2_0));
+    acc2 = _mm256_sub_ps(pix1_0, pix2_2);
+    acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix1_0, pix1_2));
+    acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix2_0, pix1_2));
+    acc3 = _mm256_sub_ps(pix1_0, pix1_2);
+    acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix2_0, pix1_2));
+    acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix2_1, pix1_1));
+    acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
+    acc0 = _mm256_max_ps(acc0, _mm256_max_ps(simd_abs_ps(acc2), simd_abs_ps(acc3)));
     _mm256_stream_ps(ptrd, acc0);
     
     for (x = 8; x < mod8_w; x += 8) {
@@ -31121,20 +31315,20 @@ static void convolution_prewitt_32(
         pix2_0 = _mm256_loadu_ps(ptrs + stride + x - 1);
         pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
         pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
-        acc0 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix2_2, v_abs));
-        acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_1, _mm256_xor_ps(pix2_1, v_abs)));
-        acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-        acc1 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix2_2, v_abs));
-        acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix1_1, _mm256_xor_ps(pix2_1, v_abs)));
-        acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix1_2, _mm256_xor_ps(pix2_0, v_abs)));
-        acc2 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix2_2, v_abs));
-        acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-        acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix2_0, _mm256_xor_ps(pix1_2, v_abs)));
-        acc3 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs));
-        acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix2_0, _mm256_xor_ps(pix1_2, v_abs)));
-        acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix2_1, _mm256_xor_ps(pix1_1, v_abs)));
-        acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
-        acc0 = _mm256_max_ps(acc0, _mm256_max_ps(_mm256_andnot_ps(v_abs, acc2), _mm256_andnot_ps(v_abs, acc3)));
+        acc0 = _mm256_sub_ps(pix1_0, pix2_2);
+        acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_1, pix2_1));
+        acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_0, pix1_2));
+        acc1 = _mm256_sub_ps(pix1_0, pix2_2);
+        acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix1_1, pix2_1));
+        acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix1_2, pix2_0));
+        acc2 = _mm256_sub_ps(pix1_0, pix2_2);
+        acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix1_0, pix1_2));
+        acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix2_0, pix1_2));
+        acc3 = _mm256_sub_ps(pix1_0, pix1_2);
+        acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix2_0, pix1_2));
+        acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix2_1, pix1_1));
+        acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
+        acc0 = _mm256_max_ps(acc0, _mm256_max_ps(simd_abs_ps(acc2), simd_abs_ps(acc3)));
         _mm256_stream_ps(ptrd + x, acc0);
     }
     
@@ -31144,20 +31338,20 @@ static void convolution_prewitt_32(
     pix2_1 = _mm256_maskload_ps(ptrs + stride + x, tail_mask_1);
     pix1_2 = _mm256_permutevar8x32_ps(pix1_1, right_idx);
     pix2_2 = _mm256_permutevar8x32_ps(pix2_1, right_idx);
-    acc0 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix2_2, v_abs));
-    acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_1, _mm256_xor_ps(pix2_1, v_abs)));
-    acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-    acc1 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix2_2, v_abs));
-    acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix1_1, _mm256_xor_ps(pix2_1, v_abs)));
-    acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix1_2, _mm256_xor_ps(pix2_0, v_abs)));
-    acc2 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix2_2, v_abs));
-    acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-    acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix2_0, _mm256_xor_ps(pix1_2, v_abs)));
-    acc3 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs));
-    acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix2_0, _mm256_xor_ps(pix1_2, v_abs)));
-    acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix2_1, _mm256_xor_ps(pix1_1, v_abs)));
-    acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
-    acc0 = _mm256_max_ps(acc0, _mm256_max_ps(_mm256_andnot_ps(v_abs, acc2), _mm256_andnot_ps(v_abs, acc3)));
+    acc0 = _mm256_sub_ps(pix1_0, pix2_2);
+    acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_1, pix2_1));
+    acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_0, pix1_2));
+    acc1 = _mm256_sub_ps(pix1_0, pix2_2);
+    acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix1_1, pix2_1));
+    acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix1_2, pix2_0));
+    acc2 = _mm256_sub_ps(pix1_0, pix2_2);
+    acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix1_0, pix1_2));
+    acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix2_0, pix1_2));
+    acc3 = _mm256_sub_ps(pix1_0, pix1_2);
+    acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix2_0, pix1_2));
+    acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix2_1, pix1_1));
+    acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
+    acc0 = _mm256_max_ps(acc0, _mm256_max_ps(simd_abs_ps(acc2), simd_abs_ps(acc3)));
     _mm256_stream_ps(ptrd + x, acc0);
     
     ptrs += stride;
@@ -31173,20 +31367,20 @@ static void convolution_prewitt_32(
         pix0_0 = _mm256_permutevar8x32_ps(pix0_1, left_idx);
         pix1_0 = _mm256_permutevar8x32_ps(pix1_1, left_idx);
         pix2_0 = _mm256_permutevar8x32_ps(pix2_1, left_idx);
-        acc0 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix2_2, v_abs));
-        acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_1, _mm256_xor_ps(pix2_1, v_abs)));
-        acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-        acc1 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix2_2, v_abs));
-        acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_1, _mm256_xor_ps(pix2_1, v_abs)));
-        acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_2, _mm256_xor_ps(pix2_0, v_abs)));
-        acc2 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix2_2, v_abs));
-        acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-        acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix2_0, _mm256_xor_ps(pix0_2, v_abs)));
-        acc3 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs));
-        acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix2_0, _mm256_xor_ps(pix0_2, v_abs)));
-        acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix2_1, _mm256_xor_ps(pix0_1, v_abs)));
-        acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
-        acc0 = _mm256_max_ps(acc0, _mm256_max_ps(_mm256_andnot_ps(v_abs, acc2), _mm256_andnot_ps(v_abs, acc3)));
+        acc0 = _mm256_sub_ps(pix0_0, pix2_2);
+        acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_1, pix2_1));
+        acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_0, pix1_2));
+        acc1 = _mm256_sub_ps(pix0_0, pix2_2);
+        acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_1, pix2_1));
+        acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_2, pix2_0));
+        acc2 = _mm256_sub_ps(pix0_0, pix2_2);
+        acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix1_0, pix1_2));
+        acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix2_0, pix0_2));
+        acc3 = _mm256_sub_ps(pix1_0, pix1_2);
+        acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix2_0, pix0_2));
+        acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix2_1, pix0_1));
+        acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
+        acc0 = _mm256_max_ps(acc0, _mm256_max_ps(simd_abs_ps(acc2), simd_abs_ps(acc3)));
         _mm256_stream_ps(ptrd, acc0);
         
         for (x = 8; x < mod8_w; x += 8) {
@@ -31198,20 +31392,20 @@ static void convolution_prewitt_32(
             pix2_0 = _mm256_loadu_ps(ptrs + stride + x - 1);
             pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
             pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
-            acc0 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix2_2, v_abs));
-            acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_1, _mm256_xor_ps(pix2_1, v_abs)));
-            acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-            acc1 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix2_2, v_abs));
-            acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_1, _mm256_xor_ps(pix2_1, v_abs)));
-            acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_2, _mm256_xor_ps(pix2_0, v_abs)));
-            acc2 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix2_2, v_abs));
-            acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-            acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix2_0, _mm256_xor_ps(pix0_2, v_abs)));
-            acc3 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs));
-            acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix2_0, _mm256_xor_ps(pix0_2, v_abs)));
-            acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix2_1, _mm256_xor_ps(pix0_1, v_abs)));
-            acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
-            acc0 = _mm256_max_ps(acc0, _mm256_max_ps(_mm256_andnot_ps(v_abs, acc2), _mm256_andnot_ps(v_abs, acc3)));
+            acc0 = _mm256_sub_ps(pix0_0, pix2_2);
+            acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_1, pix2_1));
+            acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_0, pix1_2));
+            acc1 = _mm256_sub_ps(pix0_0, pix2_2);
+            acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_1, pix2_1));
+            acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_2, pix2_0));
+            acc2 = _mm256_sub_ps(pix0_0, pix2_2);
+            acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix1_0, pix1_2));
+            acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix2_0, pix0_2));
+            acc3 = _mm256_sub_ps(pix1_0, pix1_2);
+            acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix2_0, pix0_2));
+            acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix2_1, pix0_1));
+            acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
+            acc0 = _mm256_max_ps(acc0, _mm256_max_ps(simd_abs_ps(acc2), simd_abs_ps(acc3)));
             _mm256_stream_ps(ptrd + x, acc0);
         }
         
@@ -31224,20 +31418,20 @@ static void convolution_prewitt_32(
         pix0_2 = _mm256_permutevar8x32_ps(pix0_1, right_idx);
         pix1_2 = _mm256_permutevar8x32_ps(pix1_1, right_idx);
         pix2_2 = _mm256_permutevar8x32_ps(pix2_1, right_idx);
-        acc0 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix2_2, v_abs));
-        acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_1, _mm256_xor_ps(pix2_1, v_abs)));
-        acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-        acc1 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix2_2, v_abs));
-        acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_1, _mm256_xor_ps(pix2_1, v_abs)));
-        acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_2, _mm256_xor_ps(pix2_0, v_abs)));
-        acc2 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix2_2, v_abs));
-        acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-        acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix2_0, _mm256_xor_ps(pix0_2, v_abs)));
-        acc3 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs));
-        acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix2_0, _mm256_xor_ps(pix0_2, v_abs)));
-        acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix2_1, _mm256_xor_ps(pix0_1, v_abs)));
-        acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
-        acc0 = _mm256_max_ps(acc0, _mm256_max_ps(_mm256_andnot_ps(v_abs, acc2), _mm256_andnot_ps(v_abs, acc3)));
+        acc0 = _mm256_sub_ps(pix0_0, pix2_2);
+        acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_1, pix2_1));
+        acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_0, pix1_2));
+        acc1 = _mm256_sub_ps(pix0_0, pix2_2);
+        acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_1, pix2_1));
+        acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_2, pix2_0));
+        acc2 = _mm256_sub_ps(pix0_0, pix2_2);
+        acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix1_0, pix1_2));
+        acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix2_0, pix0_2));
+        acc3 = _mm256_sub_ps(pix1_0, pix1_2);
+        acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix2_0, pix0_2));
+        acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix2_1, pix0_1));
+        acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
+        acc0 = _mm256_max_ps(acc0, _mm256_max_ps(simd_abs_ps(acc2), simd_abs_ps(acc3)));
         _mm256_stream_ps(ptrd + x, acc0);
         
         ptrs += stride;
@@ -31250,20 +31444,20 @@ static void convolution_prewitt_32(
     pix1_2 = _mm256_loadu_ps(ptrs + 1);
     pix0_0 = _mm256_permutevar8x32_ps(pix0_1, left_idx);
     pix1_0 = _mm256_permutevar8x32_ps(pix1_1, left_idx);
-    acc0 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix1_2, v_abs));
-    acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_1, _mm256_xor_ps(pix1_1, v_abs)));
-    acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-    acc1 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix1_2, v_abs));
-    acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_1, _mm256_xor_ps(pix1_1, v_abs)));
-    acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_2, _mm256_xor_ps(pix1_0, v_abs)));
-    acc2 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix1_2, v_abs));
-    acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-    acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix0_2, v_abs)));
-    acc3 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs));
-    acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix0_2, v_abs)));
-    acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix1_1, _mm256_xor_ps(pix0_1, v_abs)));
-    acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
-    acc0 = _mm256_max_ps(acc0, _mm256_max_ps(_mm256_andnot_ps(v_abs, acc2), _mm256_andnot_ps(v_abs, acc3)));
+    acc0 = _mm256_sub_ps(pix0_0, pix1_2);
+    acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_1, pix1_1));
+    acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_0, pix1_2));
+    acc1 = _mm256_sub_ps(pix0_0, pix1_2);
+    acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_1, pix1_1));
+    acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_2, pix1_0));
+    acc2 = _mm256_sub_ps(pix0_0, pix1_2);
+    acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix1_0, pix1_2));
+    acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix1_0, pix0_2));
+    acc3 = _mm256_sub_ps(pix1_0, pix1_2);
+    acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix1_0, pix0_2));
+    acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix1_1, pix0_1));
+    acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
+    acc0 = _mm256_max_ps(acc0, _mm256_max_ps(simd_abs_ps(acc2), simd_abs_ps(acc3)));
     _mm256_stream_ps(ptrd, acc0);
     
     for (x = 8; x < mod8_w; x += 8) {
@@ -31273,20 +31467,20 @@ static void convolution_prewitt_32(
         pix1_0 = _mm256_loadu_ps(ptrs + x - 1);
         pix1_1 = _mm256_loadu_ps(ptrs + x);
         pix1_2 = _mm256_loadu_ps(ptrs + x + 1);
-        acc0 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix1_2, v_abs));
-        acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_1, _mm256_xor_ps(pix1_1, v_abs)));
-        acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-        acc1 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix1_2, v_abs));
-        acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_1, _mm256_xor_ps(pix1_1, v_abs)));
-        acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_2, _mm256_xor_ps(pix1_0, v_abs)));
-        acc2 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix1_2, v_abs));
-        acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-        acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix0_2, v_abs)));
-        acc3 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs));
-        acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix0_2, v_abs)));
-        acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix1_1, _mm256_xor_ps(pix0_1, v_abs)));
-        acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
-        acc0 = _mm256_max_ps(acc0, _mm256_max_ps(_mm256_andnot_ps(v_abs, acc2), _mm256_andnot_ps(v_abs, acc3)));
+        acc0 = _mm256_sub_ps(pix0_0, pix1_2);
+        acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_1, pix1_1));
+        acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_0, pix1_2));
+        acc1 = _mm256_sub_ps(pix0_0, pix1_2);
+        acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_1, pix1_1));
+        acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_2, pix1_0));
+        acc2 = _mm256_sub_ps(pix0_0, pix1_2);
+        acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix1_0, pix1_2));
+        acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix1_0, pix0_2));
+        acc3 = _mm256_sub_ps(pix1_0, pix1_2);
+        acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix1_0, pix0_2));
+        acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix1_1, pix0_1));
+        acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
+        acc0 = _mm256_max_ps(acc0, _mm256_max_ps(simd_abs_ps(acc2), simd_abs_ps(acc3)));
         _mm256_stream_ps(ptrd + x, acc0);
     }
     
@@ -31296,20 +31490,20 @@ static void convolution_prewitt_32(
     pix1_1 = _mm256_maskload_ps(ptrs + x, tail_mask_1);
     pix0_2 = _mm256_permutevar8x32_ps(pix0_1, right_idx);
     pix1_2 = _mm256_permutevar8x32_ps(pix1_1, right_idx);
-    acc0 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix1_2, v_abs));
-    acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix0_1, _mm256_xor_ps(pix1_1, v_abs)));
-    acc0 = _mm256_add_ps(acc0, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-    acc1 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix1_2, v_abs));
-    acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_1, _mm256_xor_ps(pix1_1, v_abs)));
-    acc1 = _mm256_add_ps(acc1, _mm256_add_ps(pix0_2, _mm256_xor_ps(pix1_0, v_abs)));
-    acc2 = _mm256_add_ps(pix0_0, _mm256_xor_ps(pix1_2, v_abs));
-    acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs)));
-    acc2 = _mm256_add_ps(acc2, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix0_2, v_abs)));
-    acc3 = _mm256_add_ps(pix1_0, _mm256_xor_ps(pix1_2, v_abs));
-    acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix1_0, _mm256_xor_ps(pix0_2, v_abs)));
-    acc3 = _mm256_add_ps(acc3, _mm256_add_ps(pix1_1, _mm256_xor_ps(pix0_1, v_abs)));
-    acc0 = _mm256_max_ps(_mm256_andnot_ps(v_abs, acc0), _mm256_andnot_ps(v_abs, acc1));
-    acc0 = _mm256_max_ps(acc0, _mm256_max_ps(_mm256_andnot_ps(v_abs, acc2), _mm256_andnot_ps(v_abs, acc3)));
+    acc0 = _mm256_sub_ps(pix0_0, pix1_2);
+    acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix0_1, pix1_1));
+    acc0 = _mm256_add_ps(acc0, _mm256_sub_ps(pix1_0, pix1_2));
+    acc1 = _mm256_sub_ps(pix0_0, pix1_2);
+    acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_1, pix1_1));
+    acc1 = _mm256_add_ps(acc1, _mm256_sub_ps(pix0_2, pix1_0));
+    acc2 = _mm256_sub_ps(pix0_0, pix1_2);
+    acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix1_0, pix1_2));
+    acc2 = _mm256_add_ps(acc2, _mm256_sub_ps(pix1_0, pix0_2));
+    acc3 = _mm256_sub_ps(pix1_0, pix1_2);
+    acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix1_0, pix0_2));
+    acc3 = _mm256_add_ps(acc3, _mm256_sub_ps(pix1_1, pix0_1));
+    acc0 = _mm256_max_ps(simd_abs_ps(acc0), simd_abs_ps(acc1));
+    acc0 = _mm256_max_ps(acc0, _mm256_max_ps(simd_abs_ps(acc2), simd_abs_ps(acc3)));
     _mm256_stream_ps(ptrd + x, acc0);
     _mm_sfence();
 }
@@ -32111,7 +32305,6 @@ static void convolution_kirsch4_32(
     
     __m256 v_p8 = _mm256_set1_ps(8.0F);
     __m256 v_m3 = _mm256_set1_ps(-3.0F);
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256i left_idx = _mm256_setr_epi32(0, 0, 1, 2, 3, 4, 5, 6);
     
     int32_t right_arr[8];
@@ -32134,8 +32327,8 @@ static void convolution_kirsch4_32(
     temp = _mm256_mul_ps(_mm256_add_ps(_mm256_add_ps(_mm256_add_ps(pix1_0, pix1_2), acc0), acc2), v_m3);
     amax = _mm256_max_ps(_mm256_max_ps(acc0, acc1), _mm256_max_ps(acc2, acc3));
     amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
-    amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-    amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+    amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+    amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
     acc0 = _mm256_max_ps(amax, amin);
     _mm256_stream_ps(ptrd, acc0);
     
@@ -32153,8 +32346,8 @@ static void convolution_kirsch4_32(
         temp = _mm256_mul_ps(_mm256_add_ps(_mm256_add_ps(_mm256_add_ps(pix1_0, pix1_2), acc0), acc2), v_m3);
         amax = _mm256_max_ps(_mm256_max_ps(acc0, acc1), _mm256_max_ps(acc2, acc3));
         amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
-        amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-        amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+        amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+        amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
         acc0 = _mm256_max_ps(amax, amin);
         _mm256_stream_ps(ptrd + x, acc0);
     }
@@ -32172,8 +32365,8 @@ static void convolution_kirsch4_32(
     temp = _mm256_mul_ps(_mm256_add_ps(_mm256_add_ps(_mm256_add_ps(pix1_0, pix1_2), acc0), acc2), v_m3);
     amax = _mm256_max_ps(_mm256_max_ps(acc0, acc1), _mm256_max_ps(acc2, acc3));
     amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
-    amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-    amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+    amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+    amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
     acc0 = _mm256_max_ps(amax, amin);
     _mm256_stream_ps(ptrd + x, acc0);
     
@@ -32197,8 +32390,8 @@ static void convolution_kirsch4_32(
         temp = _mm256_mul_ps(_mm256_add_ps(_mm256_add_ps(_mm256_add_ps(pix1_0, pix1_2), acc0), acc2), v_m3);
         amax = _mm256_max_ps(_mm256_max_ps(acc0, acc1), _mm256_max_ps(acc2, acc3));
         amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
-        amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-        amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+        amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+        amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
         acc0 = _mm256_max_ps(amax, amin);
         _mm256_stream_ps(ptrd, acc0);
         
@@ -32218,8 +32411,8 @@ static void convolution_kirsch4_32(
             temp = _mm256_mul_ps(_mm256_add_ps(_mm256_add_ps(_mm256_add_ps(pix1_0, pix1_2), acc0), acc2), v_m3);
             amax = _mm256_max_ps(_mm256_max_ps(acc0, acc1), _mm256_max_ps(acc2, acc3));
             amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
-            amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-            amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+            amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+            amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
             acc0 = _mm256_max_ps(amax, amin);
             _mm256_stream_ps(ptrd + x, acc0);
         }
@@ -32240,8 +32433,8 @@ static void convolution_kirsch4_32(
         temp = _mm256_mul_ps(_mm256_add_ps(_mm256_add_ps(_mm256_add_ps(pix1_0, pix1_2), acc0), acc2), v_m3);
         amax = _mm256_max_ps(_mm256_max_ps(acc0, acc1), _mm256_max_ps(acc2, acc3));
         amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
-        amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-        amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+        amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+        amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
         acc0 = _mm256_max_ps(amax, amin);
         _mm256_stream_ps(ptrd + x, acc0);
         
@@ -32262,8 +32455,8 @@ static void convolution_kirsch4_32(
     temp = _mm256_mul_ps(_mm256_add_ps(_mm256_add_ps(_mm256_add_ps(pix1_0, pix1_2), acc0), acc2), v_m3);
     amax = _mm256_max_ps(_mm256_max_ps(acc0, acc1), _mm256_max_ps(acc2, acc3));
     amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
-    amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-    amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+    amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+    amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
     acc0 = _mm256_max_ps(amax, amin);
     _mm256_stream_ps(ptrd, acc0);
     
@@ -32281,8 +32474,8 @@ static void convolution_kirsch4_32(
         temp = _mm256_mul_ps(_mm256_add_ps(_mm256_add_ps(_mm256_add_ps(pix1_0, pix1_2), acc0), acc2), v_m3);
         amax = _mm256_max_ps(_mm256_max_ps(acc0, acc1), _mm256_max_ps(acc2, acc3));
         amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
-        amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-        amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+        amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+        amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
         acc0 = _mm256_max_ps(amax, amin);
         _mm256_stream_ps(ptrd + x, acc0);
     }
@@ -32300,8 +32493,8 @@ static void convolution_kirsch4_32(
     temp = _mm256_mul_ps(_mm256_add_ps(_mm256_add_ps(_mm256_add_ps(pix1_0, pix1_2), acc0), acc2), v_m3);
     amax = _mm256_max_ps(_mm256_max_ps(acc0, acc1), _mm256_max_ps(acc2, acc3));
     amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
-    amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-    amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+    amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+    amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
     acc0 = _mm256_max_ps(amax, amin);
     _mm256_stream_ps(ptrd + x, acc0);
     _mm_sfence();
@@ -33322,7 +33515,6 @@ static void convolution_kirsch8_32(
     
     __m256 v_p8 = _mm256_set1_ps(8.0F);
     __m256 v_m3 = _mm256_set1_ps(-3.0F);
-    __m256 v_abs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
     __m256i left_idx = _mm256_setr_epi32(0, 0, 1, 2, 3, 4, 5, 6);
     
     int32_t right_arr[8];
@@ -33355,8 +33547,8 @@ static void convolution_kirsch8_32(
     amax = _mm256_max_ps(amax, _mm256_max_ps(_mm256_max_ps(acc4, acc5), _mm256_max_ps(acc6, acc7)));
     amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
     amin = _mm256_min_ps(amin, _mm256_min_ps(_mm256_min_ps(acc4, acc5), _mm256_min_ps(acc6, acc7)));
-    amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-    amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+    amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+    amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
     acc0 = _mm256_max_ps(amax, amin);
     _mm256_stream_ps(ptrd, acc0);
     
@@ -33384,8 +33576,8 @@ static void convolution_kirsch8_32(
         amax = _mm256_max_ps(amax, _mm256_max_ps(_mm256_max_ps(acc4, acc5), _mm256_max_ps(acc6, acc7)));
         amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
         amin = _mm256_min_ps(amin, _mm256_min_ps(_mm256_min_ps(acc4, acc5), _mm256_min_ps(acc6, acc7)));
-        amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-        amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+        amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+        amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
         acc0 = _mm256_max_ps(amax, amin);
         _mm256_stream_ps(ptrd + x, acc0);
     }
@@ -33413,8 +33605,8 @@ static void convolution_kirsch8_32(
     amax = _mm256_max_ps(amax, _mm256_max_ps(_mm256_max_ps(acc4, acc5), _mm256_max_ps(acc6, acc7)));
     amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
     amin = _mm256_min_ps(amin, _mm256_min_ps(_mm256_min_ps(acc4, acc5), _mm256_min_ps(acc6, acc7)));
-    amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-    amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+    amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+    amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
     acc0 = _mm256_max_ps(amax, amin);
     _mm256_stream_ps(ptrd + x, acc0);
     
@@ -33448,8 +33640,8 @@ static void convolution_kirsch8_32(
         amax = _mm256_max_ps(amax, _mm256_max_ps(_mm256_max_ps(acc4, acc5), _mm256_max_ps(acc6, acc7)));
         amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
         amin = _mm256_min_ps(amin, _mm256_min_ps(_mm256_min_ps(acc4, acc5), _mm256_min_ps(acc6, acc7)));
-        amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-        amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+        amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+        amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
         acc0 = _mm256_max_ps(amax, amin);
         _mm256_stream_ps(ptrd, acc0);
         
@@ -33479,8 +33671,8 @@ static void convolution_kirsch8_32(
             amax = _mm256_max_ps(amax, _mm256_max_ps(_mm256_max_ps(acc4, acc5), _mm256_max_ps(acc6, acc7)));
             amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
             amin = _mm256_min_ps(amin, _mm256_min_ps(_mm256_min_ps(acc4, acc5), _mm256_min_ps(acc6, acc7)));
-            amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-            amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+            amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+            amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
             acc0 = _mm256_max_ps(amax, amin);
             _mm256_stream_ps(ptrd + x, acc0);
         }
@@ -33511,8 +33703,8 @@ static void convolution_kirsch8_32(
         amax = _mm256_max_ps(amax, _mm256_max_ps(_mm256_max_ps(acc4, acc5), _mm256_max_ps(acc6, acc7)));
         amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
         amin = _mm256_min_ps(amin, _mm256_min_ps(_mm256_min_ps(acc4, acc5), _mm256_min_ps(acc6, acc7)));
-        amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-        amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+        amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+        amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
         acc0 = _mm256_max_ps(amax, amin);
         _mm256_stream_ps(ptrd + x, acc0);
         
@@ -33543,8 +33735,8 @@ static void convolution_kirsch8_32(
     amax = _mm256_max_ps(amax, _mm256_max_ps(_mm256_max_ps(acc4, acc5), _mm256_max_ps(acc6, acc7)));
     amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
     amin = _mm256_min_ps(amin, _mm256_min_ps(_mm256_min_ps(acc4, acc5), _mm256_min_ps(acc6, acc7)));
-    amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-    amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+    amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+    amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
     acc0 = _mm256_max_ps(amax, amin);
     _mm256_stream_ps(ptrd, acc0);
     
@@ -33572,8 +33764,8 @@ static void convolution_kirsch8_32(
         amax = _mm256_max_ps(amax, _mm256_max_ps(_mm256_max_ps(acc4, acc5), _mm256_max_ps(acc6, acc7)));
         amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
         amin = _mm256_min_ps(amin, _mm256_min_ps(_mm256_min_ps(acc4, acc5), _mm256_min_ps(acc6, acc7)));
-        amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-        amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+        amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+        amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
         acc0 = _mm256_max_ps(amax, amin);
         _mm256_stream_ps(ptrd + x, acc0);
     }
@@ -33601,8 +33793,8 @@ static void convolution_kirsch8_32(
     amax = _mm256_max_ps(amax, _mm256_max_ps(_mm256_max_ps(acc4, acc5), _mm256_max_ps(acc6, acc7)));
     amin = _mm256_min_ps(_mm256_min_ps(acc0, acc1), _mm256_min_ps(acc2, acc3));
     amin = _mm256_min_ps(amin, _mm256_min_ps(_mm256_min_ps(acc4, acc5), _mm256_min_ps(acc6, acc7)));
-    amax = _mm256_and_ps(_mm256_fmadd_ps(amax, v_p8, temp), v_abs);
-    amin = _mm256_and_ps(_mm256_fmadd_ps(amin, v_p8, temp), v_abs);
+    amax = simd_abs_ps(_mm256_fmadd_ps(amax, v_p8, temp));
+    amin = simd_abs_ps(_mm256_fmadd_ps(amin, v_p8, temp));
     acc0 = _mm256_max_ps(amax, amin);
     _mm256_stream_ps(ptrd + x, acc0);
     _mm_sfence();
@@ -33827,6 +34019,10 @@ static void VS_CC ConvolutionCreate(
             }
             
             d->process[n] = true;
+        }
+        
+        if (_MM_GET_ROUNDING_MODE() != _MM_ROUND_NEAREST) {
+            throw std::runtime_error("an incorrect processor rounding mode has been set");
         }
     } catch (const std::exception& e) {
         vsapi->mapSetError(out, ("Convolution: "s + e.what()).c_str());
@@ -34939,9 +35135,9 @@ static void expand_custom_8(
     for (int y = 0; y < src_h; y++) {
         for (int x = 0; x < src_w; x++) {
             uint8_t acc = 0;
-            for (const auto& chunk : std::views::chunk(mode, 2)) {
-                int abs_x = std::clamp(x + chunk[0], 0, border_w);
-                int abs_y = std::clamp(y + chunk[1], 0, border_h);
+            for (size_t i = 0; i < mode.size(); i += 2) {
+                int abs_x = std::clamp(x + mode[i + 0], 0, border_w);
+                int abs_y = std::clamp(y + mode[i + 1], 0, border_h);
                 acc = std::max(acc, ptrs[abs_x + abs_y * stride]);
             }
             ptrd[x + y * stride] = std::min((int)ptrs[x + y * stride] + thr, (int)acc);
@@ -34961,9 +35157,9 @@ static void expand_custom_16(
     for (int y = 0; y < src_h; y++) {
         for (int x = 0; x < src_w; x++) {
             uint16_t acc = 0;
-            for (const auto& chunk : std::views::chunk(mode, 2)) {
-                int abs_x = std::clamp(x + chunk[0], 0, border_w);
-                int abs_y = std::clamp(y + chunk[1], 0, border_h);
+            for (size_t i = 0; i < mode.size(); i += 2) {
+                int abs_x = std::clamp(x + mode[i + 0], 0, border_w);
+                int abs_y = std::clamp(y + mode[i + 1], 0, border_h);
                 acc = std::max(acc, ptrs[abs_x + abs_y * stride]);
             }
             ptrd[x + y * stride] = std::min((int)ptrs[x + y * stride] + thr, (int)acc);
@@ -34984,9 +35180,9 @@ static void expand_custom_32(
     for (int y = 0; y < src_h; y++) {
         for (int x = 0; x < src_w; x++) {
             float acc = std::numeric_limits<float>::lowest();
-            for (const auto& chunk : std::views::chunk(mode, 2)) {
-                int abs_x = std::clamp(x + chunk[0], 0, border_w);
-                int abs_y = std::clamp(y + chunk[1], 0, border_h);
+            for (size_t i = 0; i < mode.size(); i += 2) {
+                int abs_x = std::clamp(x + mode[i + 0], 0, border_w);
+                int abs_y = std::clamp(y + mode[i + 1], 0, border_h);
                 acc = std::max(acc, ptrs[abs_x + abs_y * stride]);
             }
             ptrd[x + y * stride] = std::min(ptrs[x + y * stride] + fthr, acc);
@@ -36251,9 +36447,9 @@ static void inpand_custom_8(
     for (int y = 0; y < src_h; y++) {
         for (int x = 0; x < src_w; x++) {
             uint8_t acc = 255;
-            for (const auto& chunk : std::views::chunk(mode, 2)) {
-                int abs_x = std::clamp(x + chunk[0], 0, border_w);
-                int abs_y = std::clamp(y + chunk[1], 0, border_h);
+            for (size_t i = 0; i < mode.size(); i += 2) {
+                int abs_x = std::clamp(x + mode[i + 0], 0, border_w);
+                int abs_y = std::clamp(y + mode[i + 1], 0, border_h);
                 acc = std::min(acc, ptrs[abs_x + abs_y * stride]);
             }
             ptrd[x + y * stride] = std::max((int)ptrs[x + y * stride] - thr, (int)acc);
@@ -36273,9 +36469,9 @@ static void inpand_custom_16(
     for (int y = 0; y < src_h; y++) {
         for (int x = 0; x < src_w; x++) {
             uint16_t acc = 65535;
-            for (const auto& chunk : std::views::chunk(mode, 2)) {
-                int abs_x = std::clamp(x + chunk[0], 0, border_w);
-                int abs_y = std::clamp(y + chunk[1], 0, border_h);
+            for (size_t i = 0; i < mode.size(); i += 2) {
+                int abs_x = std::clamp(x + mode[i + 0], 0, border_w);
+                int abs_y = std::clamp(y + mode[i + 1], 0, border_h);
                 acc = std::min(acc, ptrs[abs_x + abs_y * stride]);
             }
             ptrd[x + y * stride] = std::max((int)ptrs[x + y * stride] - thr, (int)acc);
@@ -36296,9 +36492,9 @@ static void inpand_custom_32(
     for (int y = 0; y < src_h; y++) {
         for (int x = 0; x < src_w; x++) {
             float acc = std::numeric_limits<float>::max();
-            for (const auto& chunk : std::views::chunk(mode, 2)) {
-                int abs_x = std::clamp(x + chunk[0], 0, border_w);
-                int abs_y = std::clamp(y + chunk[1], 0, border_h);
+            for (size_t i = 0; i < mode.size(); i += 2) {
+                int abs_x = std::clamp(x + mode[i + 0], 0, border_w);
+                int abs_y = std::clamp(y + mode[i + 1], 0, border_h);
                 acc = std::min(acc, ptrs[abs_x + abs_y * stride]);
             }
             ptrd[x + y * stride] = std::max(ptrs[x + y * stride] - fthr, acc);
@@ -39028,7 +39224,7 @@ static void VS_CC BinarizeCreate(
 }
 
 VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI* vspapi) {
-    vspapi->configPlugin("com.artyfox.plugins", "artyfox", "A disjointed set of filters", VS_MAKE_VERSION(24, 0), VAPOURSYNTH_API_VERSION, 0, plugin);
+    vspapi->configPlugin("com.artyfox.plugins", "artyfox", "A disjointed set of filters", VS_MAKE_VERSION(25, 0), VAPOURSYNTH_API_VERSION, 0, plugin);
     vspapi->registerFunction(
         "BitDepth",
         "clip:vnode;"
@@ -39100,7 +39296,7 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
     vspapi->registerFunction(
         "Convert",
         "clip:vnode;"
-        "color_family:int;"
+        "format:int;"
         "matrix:int:opt;",
         "clip:vnode;",
         ConvertCreate,

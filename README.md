@@ -49,9 +49,11 @@ It is used for subsequent mathematically correct operations with video in linear
   * `vs.TRANSFER_ST240_M`: `SMPTE ST 240M` inverse transfer function.
   * `vs.TRANSFER_IEC_61966_2_4`: `xvYCC` inverse transfer function.
   * `vs.TRANSFER_IEC_61966_2_1`: `sRGB` inverse transfer function.
-  * `vs.TRANSFER_BT2020_10`: `BT.2020` inverse transfer function.
-  * `vs.TRANSFER_BT2020_12`: `BT.2020` inverse transfer function.
-  * `vs.TRANSFER_ST2084`: `SMPTE ST 2084` (`HDR PQ`) inverse transfer function.
+  * `vs.TRANSFER_BT2020_10`: `BT.2020 10-bit` inverse transfer function.
+  * `vs.TRANSFER_BT2020_12`: `BT.2020 12-bit` inverse transfer function.
+  * `vs.TRANSFER_ST2084`: `SMPTE ST 2084 (HDR PQ)` inverse transfer function.
+  * `vs.TRANSFER_LOG_100`: `Logarithmic (100:1 range)` inverse transfer function.
+  * `vs.TRANSFER_LOG_316`: `Logarithmic (100*sqrt(10):1 range)` inverse transfer function.
 
 ## Transfer
 `artyfox.Transfer(clip clip[, int gamma="_Transfer" frame property])`
@@ -67,9 +69,11 @@ It is used for subsequent mathematically correct operations with video in linear
   * `vs.TRANSFER_ST240_M`: `SMPTE ST 240M` transfer function.
   * `vs.TRANSFER_IEC_61966_2_4`: `xvYCC` transfer function.
   * `vs.TRANSFER_IEC_61966_2_1`: `sRGB` transfer function.
-  * `vs.TRANSFER_BT2020_10`: `BT.2020` transfer function.
-  * `vs.TRANSFER_BT2020_12`: `BT.2020` transfer function.
-  * `vs.TRANSFER_ST2084`: `SMPTE ST 2084` (`HDR PQ`) transfer function.
+  * `vs.TRANSFER_BT2020_10`: `BT.2020 10-bit` transfer function.
+  * `vs.TRANSFER_BT2020_12`: `BT.2020 12-bit` transfer function.
+  * `vs.TRANSFER_ST2084`: `SMPTE ST 2084 (HDR PQ)` transfer function.
+  * `vs.TRANSFER_LOG_100`: `Logarithmic (100:1 range)` transfer function.
+  * `vs.TRANSFER_LOG_316`: `Logarithmic (100*sqrt(10):1 range)` transfer function.
 
 ## Resize
 `artyfox.Resize(clip clip, int width, int height[, float src_left=0.0, float src_top=0.0, float src_width=clip.width, float src_height=clip.height, str kernel='bilinear', float b=1/3, float c=1/3, float taps=3.0, str confine='inf', int gamma="_Transfer" frame property])`
@@ -118,9 +122,11 @@ Implementation of multiple resize functions using double-precision convolution m
   * `vs.TRANSFER_ST240_M`: `SMPTE ST 240M` inverse and forward transfer functions.
   * `vs.TRANSFER_IEC_61966_2_4`: `xvYCC` inverse and forward transfer functions.
   * `vs.TRANSFER_IEC_61966_2_1`: `sRGB` inverse and forward transfer functions.
-  * `vs.TRANSFER_BT2020_10`: `BT.2020` inverse and forward transfer functions.
-  * `vs.TRANSFER_BT2020_12`: `BT.2020` inverse and forward transfer functions.
-  * `vs.TRANSFER_ST2084`: `SMPTE ST 2084` (`HDR PQ`) inverse and forward transfer functions.
+  * `vs.TRANSFER_BT2020_10`: `BT.2020 10-bit` inverse and forward transfer functions.
+  * `vs.TRANSFER_BT2020_12`: `BT.2020 12-bit` inverse and forward transfer functions.
+  * `vs.TRANSFER_ST2084`: `SMPTE ST 2084 (HDR PQ)` inverse and forward transfer functions.
+  * `vs.TRANSFER_LOG_100`: `Logarithmic (100:1 range)` inverse and forward transfer function.
+  * `vs.TRANSFER_LOG_316`: `Logarithmic (100*sqrt(10):1 range)` inverse and forward transfer function.
   * `vs.TRANSFER_LINEAR`: completely disables transfer, resizing occurs directly, in a current color space.
 
 Chroma alignment in YUV with subsampling is performed based on the `"_ChromaLocation"` property. Resize and alignment by fields are not supported.
@@ -128,7 +134,7 @@ Chroma alignment in YUV with subsampling is performed based on the `"_ChromaLoca
 ## Descale
 `artyfox.Descale(clip clip, int width, int height[, float src_left=0.0, float src_top=0.0, float src_width=width, float src_height=height, str kernel='bilinear', float b=1/3, float c=1/3, float taps=3.0, str confine='inf', float[] reg=1e-8])`
 
-Descaling via Tikhonov regularization and Cholesky decomposition (L @ L.T) using double-precision deconvolution method.
+Descaling via Tikhonov regularization and Cholesky decomposition ($LL^T$) using double-precision deconvolution method.
 * `clip`: Source clip to descale. Must be RGB, YUV or GRAY. 32-bit float sample type only.
 * `width`: Target width. Must be integer and match the source clip's subsampling.
 * `height`: Target height. Must be integer and match the source clip's subsampling.
@@ -164,14 +170,14 @@ Descaling via Tikhonov regularization and Cholesky decomposition (L @ L.T) using
   * `zero`: Pixels outside the frame are considered zero.
   * `inf`: Pixels outside the frame are replaced with the nearest pixels within the frame, used by default.
   * `mirror`: Pixels outside the frame are considered mirror images of pixels inside the frame.
-* `reg`: Regularization parameters (luma width, luma height, chroma width, chroma height). One parameter is copied to all the others; two are copied to the corresponding chroma axes. Ensures positive definiteness and stability of the solution to the system of equations. Small values ​​can lead to increased noise, quantization artifacts, and ringing. Excessively large values ​​produce a smooth image, suppressing fine details. Default is `1e-8`. Valid range: 2.22e-16 (double epsilon) <= `reg` < 1.
+* `reg`: Regularization parameters (luma width, luma height, chroma width, chroma height). One parameter is copied to all the others; two are copied to the corresponding chroma axes. Ensures positive definiteness and stability of the solution to the system of equations. Small values ​​can lead to increased noise, quantization artifacts, and ringing. Excessively large values ​​produce a smooth image, suppressing fine details. Default is `1e-8`. Valid range: 2.22e-16 (double epsilon) ≤ `reg` < 1.
 
 ## Convert
-`artyfox.Convert(clip clip, int color_family[, int matrix="_Matrix" frame property])`
+`artyfox.Convert(clip clip, int format[, int matrix="_Matrix" frame property])`
 
-Color family conversion. Subsampling and integer sample type are not yet supported. This is a minimal implementation designed specifically for neural networks that only accept RGBS input.
-* `clip`: Source clip. Must be RGB, YUV or GRAY. 32-bit float sample type only.
-* `color_family`: The color family of the target clip. Can be `vs.RGB`, `vs.YUV`, or `vs.GRAY`.
+Format conversion. Chroma subsampling is currently supported only for input or output in GRAY.
+* `clip`: Source clip. Must be RGB, YUV or GRAY. 8-16-bit integer or 32-bit float sample type.
+* `format`: The format ID of the target clip. You can [take it from here](https://www.vapoursynth.com/doc/pythonreference.html#format).
 * `matrix`: The color space matrix of the source clip. By default, it is taken from the `"_Matrix"` frame property. Possible values:
   * `vs.MATRIX_BT709`: `BT.709-6` inverse and forward encoding functions.
   * `vs.MATRIX_FCC`: `FCC` inverse and forward encoding functions.
@@ -187,9 +193,9 @@ Calculates the `minimum`, `maximum` and the set mean value for the specified pla
 * `clip`: Original clip. Must be RGB, YUV or GRAY. 8-16-bit integer or 32-bit float sample type.
 * `mode`: Algorithm for finding the mean value of a frame plane. Can take and return the following values:
   * `am`: Arithmetic mean (`arithmetic_mean`). Used by default.
-  * `gm`: Geometric mean (`geometric_mean`). Vector log is implemented without any checks; if x<=0, it returns incorrect results, so it is necessary to manually limit the input range.
+  * `gm`: Geometric mean (`geometric_mean`). Since the logarithm of zero is negative infinity, the lower range for integer is limited to `1`, and for float to `1.1754944e-38`.
   * `agm`: Arithmetic-geometric mean (`arithmetic_geometric_mean`).
-  * `hm`: Harmonic mean (`harmonic_mean`). Since division by zero is inf, the lower range for integer is limited to `1`, and for float to `1.19e-07` (float epsilon).
+  * `hm`: Harmonic mean (`harmonic_mean`). Since division by zero is infinity, the lower range for integer is limited to `1`, and for float to `1.1754944e-38`.
   * `chm`: Contraharmonic mean (`contraharmonic_mean`).
   * `rms`: Root mean square (`root_mean_square`).
   * `rmc`: Root mean cube (`root_mean_cube`).
@@ -279,7 +285,7 @@ Purely spatial denoising function that includes 30 different modes. Mode 13 thro
   * `9`: Line-sensitive clipping on a line where the neighbours pixels are the closest.
   * `10`: Replaces the target pixel with the closest neighbour. Minimal sharpening.
   * `11`: [1, 2, 1] horizontal and vertical kernel blur.
-  * `12`: Same as mode 11, but faster and less accurate (modes 11 and 12 from RgTool).
+  * `12`: Same as mode 11, but faster and less accurate.
   * `13`: Bob mode, interpolates top field from the line where the neighbour pixels are the closest.
   * `14`: Bob mode, interpolates bottom field from the line where the neighbour pixels are the closest.
   * `15`: Bob mode, interpolates top field. Same as 13 but with a more complicated interpolation formula.
