@@ -10,6 +10,7 @@
 #include <ranges>
 #include <vector>
 #include <charconv>
+#include <stdexcept>
 #include <immintrin.h>
 #define VS_USE_API_42
 #include "VapourSynth4.h"
@@ -2855,9 +2856,10 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
             }
         }
         
-        std::string_view confine = vsapi->mapGetData(in, "confine", 0, &err);
+        const char* confine_ptr = vsapi->mapGetData(in, "confine", 0, &err);
+        std::string_view confine(err ? "inf" : confine_ptr);
         csr_weights_func csr_weights;
-        if (err || confine == "inf") {
+        if (confine == "inf") {
             csr_weights = csr_weights_inf;
         } else if (confine == "zero") {
             csr_weights = csr_weights_zero;
@@ -2867,9 +2869,10 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
             throw std::runtime_error("invalid confine specified");
         }
         
-        std::string_view kernel = vsapi->mapGetData(in, "kernel", 0, &err);
+        const char* kernel_ptr = vsapi->mapGetData(in, "kernel", 0, &err);
+        std::string_view kernel(err ? "bilinear" : kernel_ptr);
         kernel_t kernel_w, kernel_h;
-        if (err || kernel == "bilinear") {
+        if (kernel == "bilinear") {
             kernel_w = kernel_h = kernel_bilinear{};
         } else if (kernel == "area") {
             double scale_w = (d->dst_width < real_w) ? (d->dst_width / real_w) : (real_w / d->dst_width);
@@ -3554,9 +3557,10 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
             }
         }
         
-        std::string_view confine = vsapi->mapGetData(in, "confine", 0, &err);
+        const char* confine_ptr = vsapi->mapGetData(in, "confine", 0, &err);
+        std::string_view confine(err ? "inf" : confine_ptr);
         csr_weights_func csr_weights;
-        if (err || confine == "inf") {
+        if (confine == "inf") {
             csr_weights = csr_weights_inf;
         } else if (confine == "zero") {
             csr_weights = csr_weights_zero;
@@ -3566,9 +3570,10 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
             throw std::runtime_error("invalid confine specified");
         }
         
-        std::string_view kernel = vsapi->mapGetData(in, "kernel", 0, &err);
+        const char* kernel_ptr = vsapi->mapGetData(in, "kernel", 0, &err);
+        std::string_view kernel(err ? "bilinear" : kernel_ptr);
         kernel_t kernel_w, kernel_h;
-        if (err || kernel == "bilinear") {
+        if (kernel == "bilinear") {
             kernel_w = kernel_h = kernel_bilinear{};
         } else if (kernel == "area") {
             double scale_w = real_w / d->vi->width;
@@ -6883,8 +6888,9 @@ static void VS_CC MeanCreate(
         return;
     }
     
-    std::string_view mode = vsapi->mapGetData(in, "mode", 0, &err);
-    if (err || mode == "am") {
+    const char* mode_ptr = vsapi->mapGetData(in, "mode", 0, &err);
+    std::string_view mode(err ? "am" : mode_ptr);
+    if (mode == "am") {
         if (vi->format.bytesPerSample == 1) d->mean = mean_arithmetic_8;
         else if (vi->format.bytesPerSample == 2) d->mean = mean_arithmetic_16;
         else d->mean = mean_arithmetic_32;
@@ -7470,8 +7476,9 @@ static void VS_CC MetricCreate(
     }
     
     int err;
-    std::string_view mode = vsapi->mapGetData(in, "mode", 0, &err);
-    if (err || mode == "relative") {
+    const char* mode_ptr = vsapi->mapGetData(in, "mode", 0, &err);
+    std::string_view mode(err ? "relative" : mode_ptr);
+    if (mode == "relative") {
         d->metric = metric_relative_error;
         d->name = "RelativeError";
     } else if (mode == "rmse") {
@@ -8029,7 +8036,7 @@ static void VS_CC FixBorderCreate(
         std::vector<std::string_view> tokens{};
         
         for (int i = 0; i < size; i++) {
-            std::string_view fix = vsapi->mapGetData(in, "fix", i, nullptr);
+            std::string_view fix(vsapi->mapGetData(in, "fix", i, nullptr));
             auto tokens_view = fix | std::views::split(' ') | std::views::filter([](const auto& r) { return !r.empty(); });
             for (const auto& r : tokens_view) tokens.emplace_back(r);
             
@@ -10909,8 +10916,9 @@ static void VS_CC UnsharpMaskCreate(
         d->process[n] = true;
     }
     
-    std::string_view mode = vsapi->mapGetData(in, "mode", 0, &err);
-    if (err || mode == "box") {
+    const char* mode_ptr = vsapi->mapGetData(in, "mode", 0, &err);
+    std::string_view mode(err ? "box" : mode_ptr);
+    if (mode == "box") {
         if (d->vi->format.bytesPerSample == 1) {
             d->blur_v = unsharp_box_blur_vertical_8;
             d->blur_h = unsharp_box_blur_horizontal_8;
@@ -33893,8 +33901,9 @@ static void VS_CC ConvolutionCreate(
             d->div = 1.0F;
         }
         
-        std::string_view mode = vsapi->mapGetData(in, "mode", 0, &err);
-        if (err || mode == "square") {
+        const char* mode_ptr = vsapi->mapGetData(in, "mode", 0, &err);
+        std::string_view mode(err ? "square" : mode_ptr);
+        if (mode == "square") {
             int side = std::lrint(std::sqrt(size));
             if (side * side == size && side & 1) {
                 if (side == 3) {
@@ -35276,8 +35285,9 @@ static void VS_CC ExpandCreate(
             throw std::runtime_error("\"thr\" must be between 1 and 255");
         }
         
-        std::string_view mode = vsapi->mapGetData(in, "mode", 0, &err);
-        if (err || mode == "square") {
+        const char* mode_ptr = vsapi->mapGetData(in, "mode", 0, &err);
+        std::string_view mode(err ? "square" : mode_ptr);
+        if (mode == "square") {
             if (d->vi->format.bytesPerSample == 1) {
                 d->xxpand = expand_square_8;
             } else if (d->vi->format.bytesPerSample == 2) {
@@ -36532,8 +36542,9 @@ static void VS_CC InpandCreate(
             throw std::runtime_error("\"thr\" must be between 1 and 255");
         }
         
-        std::string_view mode = vsapi->mapGetData(in, "mode", 0, &err);
-        if (err || mode == "square") {
+        const char* mode_ptr = vsapi->mapGetData(in, "mode", 0, &err);
+        std::string_view mode(err ? "square" : mode_ptr);
+        if (mode == "square") {
             if (d->vi->format.bytesPerSample == 1) {
                 d->xxpand = inpand_square_8;
             } else if (d->vi->format.bytesPerSample == 2) {
@@ -39022,8 +39033,9 @@ static void VS_CC BinarizeCreate(
         return;
     }
     
-    std::string_view mode = vsapi->mapGetData(in, "mode", 0, &err);
-    if (err || mode == "lower" || mode == "255 0") {
+    const char* mode_ptr = vsapi->mapGetData(in, "mode", 0, &err);
+    std::string_view mode(err ? "lower" : mode_ptr);
+    if (mode == "lower" || mode == "255 0") {
         if (d->vi->format.bytesPerSample == 1) {
             d->lo = 0;
             d->hi = 255;
@@ -39224,7 +39236,7 @@ static void VS_CC BinarizeCreate(
 }
 
 VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI* vspapi) {
-    vspapi->configPlugin("com.artyfox.plugins", "artyfox", "A disjointed set of filters", VS_MAKE_VERSION(25, 0), VAPOURSYNTH_API_VERSION, 0, plugin);
+    vspapi->configPlugin("com.artyfox.plugins", "artyfox", "A disjointed set of filters", VS_MAKE_VERSION(25, 1), VAPOURSYNTH_API_VERSION, 0, plugin);
     vspapi->registerFunction(
         "BitDepth",
         "clip:vnode;"
