@@ -233,29 +233,28 @@ Function for correcting brightness artifacts at frame borders.
   * `target`: The target column/row that needs correction. Counted from the upper left corner of the frame. Can be an integer or several comma-separated numbers. Can be negative, in which case it is counted from the lower right corner.
   * `donor`: The donor column/row on which the correction is based. Counted from the upper left corner of the frame. Can be an integer or several comma-separated numbers. Can be negative, in which case it is counted from the lower right corner.
   * `limit`: Limit on the maximum brightness change. If the value is positive, the brightness cannot rise above or fall, if negative, it cannot fall below the specified value or rise. Specified in 8-bit notation. Default is `0` (no limit). The allowed range of values ​​is from -255 to 255.
-  * `shift`: Shift the zero point of the correction curve relative to the beginning of the range. For YUV, it applies to luma only. Specified in 8-bit notation. Default is `0.0`. The allowed range of values ​​is from -19.0 to 279.0.
+  * `shift`: Shifting the zero point of the correction curve relative to the zero of the original range. For YUV, the chroma shift occurs relative to the midpoint of the range (`128 << (bitPerSample - 8)` for integer sample type and `0.0` for float). Specified in 8-bit notation. Default is `0.0`. The allowed range of values ​​is from -19.0 to 279.0 for luma and -146.0 to 146.0 for chroma.
   * `clamp`: Clamps the brightness of the corrected target column/row between the maximum and minimum of the donor column/row. Default is `1` (true).
 
 ## AverageFields
-`artyfox.AverageFields(clip clip[, float weight=0.5, float shift=0.0])`
+`artyfox.AverageFields(clip clip[, float weight=0.5, float[] shift=0.0)`
 
 A function for correcting interlaced fades. It works by averaging the fields of a frame based on their average brightness ratio.
 * `clip`: The clip that needs correction. Must be RGB, YUV or GRAY. 8-16-bit integer or 32-bit float sample type.
 * `weight`: The ratio of the contribution of fields to the resulting clip. 0.0 means the top field remains unchanged, and the bottom field is adjusted based on the top field. 1.0 means the bottom field remains unchanged, and the top field is adjusted based on the bottom field. Anything in between means the fields are mutually adjusted based on the set ratio. Default is `0.5`. The allowed range of values ​​is from 0.0 to 1.0.
-* `shift`: Shift the zero point of the correction curve relative to the beginning of the range. For YUV, it applies to luma only. Specified in 8-bit notation. Default is `0.0`. The allowed range of values ​​is from -19.0 to 279.0.
+* `shift`: Shifting the zero point of the correction curve relative to the zero of the original range. For YUV, the chroma shift occurs relative to the midpoint of the range (`128 << (bitPerSample - 8)` for integer sample type and `0.0` for float). Specified in 8-bit notation. For YUV, a single value specifies only the luma, while two values ​​specify the luma and both chroma components. Default is `0.0`. The allowed range of values ​​is from -19.0 to 279.0 for luma and -146.0 to 146.0 for chroma.
 
 ## UnsharpMask
-`artyfox.UnsharpMask(clip clip[, int strength=64, int radius=3, int threshold=8, str mode='box', int passes=1, bool rounding=False, int[] planes=[0, 1, 2] if clip.format.color_family == vs.RGB else 0])`
+`artyfox.UnsharpMask(clip clip[, int strength=64, int[] radius=3, int threshold=8, str mode='box', bool rounding=False, int[] planes=[0, 1, 2] if clip.format.color_family == vs.RGB else 0])`
 
 A port of `UnsharpMask` from `AviSynth` with a few additions. By default, it completely replicates the original filter's algorithm.
 * `clip`: Target clip to receive the unsharp mask. Must be RGB, YUV or GRAY. 8-16-bit integer or 32-bit float sample type.
 * `strength`: Adjusts the amount of enhancement and attenuation of the unsharp mask effect. Valid range: 1 to 512. Default is `64`.
-* `radius`: The blur radius used to create the unsharp mask. Valid range: 1 to 127. Default is `3`.
+* `radius`: The blur radius used to create the unsharp mask. It can be a list. This allows to emulate a Gaussian kernel with the desired degree of approximation thanks to the central limit theorem. `radius=[1, 1], mode='box'` is equivalent to `radius=2, mode='stack'`, taking into account the difference in internal rounding. Accordingly, `radius=[2, 1], mode='stack'` is equivalent to a cubic B-spline with `radius=3`. Valid range: 1 to 127. Default is `3`.
 * `threshold`: A threshold for the absolute difference between the original and blurred clips, above which the difference is considered significant. Anything less than or equal to this value is passed unchanged. This allows for noise filtering. Specified in 8-bit notation. Valid range: 0 to 255. Default is `8`.
 * `mode`: Blur mode:
   * `box`: Box blur, used by default.
-  * `stack`: Stack blur (triangular core).
-* `passes`: The number of blur passes. This allows to emulate a Gaussian kernel with the desired degree of approximation thanks to the central limit theorem. `passes=2, mode='box'` is equivalent to `passes=1, mode='stack'`, taking into account the difference in internal rounding. Valid range: 1 to 16. Default is `1`.
+  * `stack`: Stack blur (triangular core, linear B-spline). For `radius ≤ 15` a more precise integer implementation with one division is used.
 * `rounding`: Rounding mode. `False` - round down (floor), `True` - round half up. Default is `False`.
 * `planes`: List of planes for the unsharp mask. Defaults to `[0, 1, 2]` for RGB and `0` for other color families.
 

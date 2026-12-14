@@ -8048,10 +8048,10 @@ static void VS_CC FixBorderCreate(
             }
             
             auto err = std::from_chars(tokens[0].data(), tokens[0].data() + tokens[0].size(), d->lanes[i].plane);
-            if (
-                err.ec != std::errc() || err.ptr != tokens[0].data() + tokens[0].size() ||
-                d->lanes[i].plane < 0 || d->lanes[i].plane >= vi->format.numPlanes
-            ) {
+            if (err.ec != std::errc() || err.ptr != tokens[0].data() + tokens[0].size()) {
+                throw std::runtime_error("plane index is specified incorrectly");
+            }
+            if (d->lanes[i].plane < 0 || d->lanes[i].plane >= vi->format.numPlanes) {
                 throw std::runtime_error("plane index is out of range");
             }
             
@@ -8063,7 +8063,7 @@ static void VS_CC FixBorderCreate(
                 d->lanes[i].fix_border = axis_y;
                 max_idx = (d->lanes[i].plane ? (vi->height >> vi->format.subSamplingH) : vi->height) - 1;
             } else {
-                throw std::runtime_error("invalid axis specified");
+                throw std::runtime_error("axis is specified incorrectly");
             }
             
             for (const auto& r : std::views::split(tokens[2], ',')) {
@@ -8071,11 +8071,14 @@ static void VS_CC FixBorderCreate(
                 int n = 0;
                 err = std::from_chars(target.data(), target.data() + target.size(), n);
                 if (n < 0) n = max_idx - ~n;
-                if (err.ec != std::errc() || err.ptr != target.data() + target.size() || n < 0 || n > max_idx) {
+                if (err.ec != std::errc() || err.ptr != target.data() + target.size()) {
+                    throw std::runtime_error("target is specified incorrectly");
+                }
+                if (n < 0 || n > max_idx) {
                     throw std::runtime_error("target is out of range");
                 }
                 if (std::find(d->lanes[i].target.begin(), d->lanes[i].target.end(), n) != d->lanes[i].target.end()) {
-                    throw std::runtime_error("target specified twice");
+                    throw std::runtime_error("target is specified twice");
                 }
                 d->lanes[i].target.emplace_back(n);
             }
@@ -8085,11 +8088,14 @@ static void VS_CC FixBorderCreate(
                 int n = 0;
                 err = std::from_chars(donor.data(), donor.data() + donor.size(), n);
                 if (n < 0) n = max_idx - ~n;
-                if (err.ec != std::errc() || err.ptr != donor.data() + donor.size() || n < 0 || n > max_idx) {
+                if (err.ec != std::errc() || err.ptr != donor.data() + donor.size()) {
+                    throw std::runtime_error("donor is specified incorrectly");
+                }
+                if (n < 0 || n > max_idx) {
                     throw std::runtime_error("donor is out of range");
                 }
                 if (std::find(d->lanes[i].donor.begin(), d->lanes[i].donor.end(), n) != d->lanes[i].donor.end()) {
-                    throw std::runtime_error("donor specified twice");
+                    throw std::runtime_error("donor is specified twice");
                 }
                 if (std::find(d->lanes[i].target.begin(), d->lanes[i].target.end(), n) != d->lanes[i].target.end()) {
                     throw std::runtime_error("donor cannot match target");
@@ -8099,25 +8105,29 @@ static void VS_CC FixBorderCreate(
             
             if (tokens.size() >= 5) {
                 err = std::from_chars(tokens[4].data(), tokens[4].data() + tokens[4].size(), d->lanes[i].limit);
-                if (
-                    err.ec != std::errc() || err.ptr != tokens[4].data() + tokens[4].size() ||
-                    d->lanes[i].limit < -255 || d->lanes[i].limit > 255
-                ) {
+                if (err.ec != std::errc() || err.ptr != tokens[4].data() + tokens[4].size()) {
+                    throw std::runtime_error("limit is specified incorrectly");
+                }
+                if (d->lanes[i].limit < -255 || d->lanes[i].limit > 255) {
                     throw std::runtime_error("limit must be between -255 and 255");
                 }
             }
             
+            bool chroma = vi->format.colorFamily == cfYUV && d->lanes[i].plane;
             if (tokens.size() >= 6) {
                 err = std::from_chars(tokens[5].data(), tokens[5].data() + tokens[5].size(), d->lanes[i].shift);
-                if (
-                    err.ec != std::errc() || err.ptr != tokens[5].data() + tokens[5].size() ||
-                    d->lanes[i].shift < -19.0 || d->lanes[i].shift > 279.0
-                ) {
-                    throw std::runtime_error("shift must be between -19.0 and 279.0");
+                if (err.ec != std::errc() || err.ptr != tokens[5].data() + tokens[5].size()) {
+                    throw std::runtime_error("shift is specified incorrectly");
+                }
+                if (chroma && (d->lanes[i].shift < -146.0 || d->lanes[i].shift > 146.0)) {
+                    throw std::runtime_error("shift for chroma must be between -146.0 and 146.0");
+                }
+                if (!chroma && (d->lanes[i].shift < -19.0 || d->lanes[i].shift > 279.0)) {
+                    throw std::runtime_error("shift for luma must be between -19.0 and 279.0");
                 }
             }
-            if (vi->format.colorFamily == cfYUV && d->lanes[i].plane) {
-                d->lanes[i].shift = (vi->format.sampleType == stInteger) ? 128.0 : 0.0;
+            if (chroma && vi->format.sampleType == stInteger) {
+                d->lanes[i].shift += 128.0;
             }
             
             if (tokens.size() == 7) {
@@ -9002,18 +9012,25 @@ static void VS_CC AverageFieldsCreate(
         }
     }
     
-    d->shift[0] = vsapi->mapGetFloat(in, "shift", 0, &err);
-    if (err) {
-        d->shift[0] = 0.0;
+    int shift_n = vsapi->mapNumElements(in, "shift");
+    bool is_yuv = d->vi->format.colorFamily == cfYUV;
+    
+    for (int i = 0; i < 3; i++) {
+        bool chroma = is_yuv && i;
+        double temp = ((!is_yuv && i) || (is_yuv && i == 2)) ? d->shift[i - 1] : 0.0;
+        d->shift[i] = (i < shift_n) ? vsapi->mapGetFloat(in, "shift", i, nullptr) : temp;
+        if (chroma && (d->shift[i] < -146.0 || d->shift[i] > 146.0)) {
+            vsapi->mapSetError(out, "AverageFields: \"shift\" for chroma must be between -146.0 and 146.0");
+            return;
+        }
+        if (!chroma && (d->shift[i] < -19.0 || d->shift[i] > 279.0)) {
+            vsapi->mapSetError(out, "AverageFields: \"shift\" for luma must be between -19.0 and 279.0");
+            return;
+        }
     }
-    if (d->shift[0] < -19.0 || d->shift[0] > 279.0) {
-        vsapi->mapSetError(out, "AverageFields: \"shift\" must be between -19.0 and 279.0");
-        return;
-    }
-    if (d->vi->format.colorFamily == cfYUV) {
-        d->shift[1] = d->shift[2] = (d->vi->format.sampleType == stInteger) ? 128.0 : 0.0;
-    } else {
-        d->shift[1] = d->shift[2] = d->shift[0];
+    if (is_yuv && d->vi->format.sampleType == stInteger) {
+        d->shift[1] += 128.0;
+        d->shift[2] += 128.0;
     }
     
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
@@ -9036,8 +9053,9 @@ private:
 public:
     VSNode* node = nullptr;
     const VSVideoInfo* vi;
-    int strength, radius, threshold, passes, scale;
+    int strength, threshold, scale;
     bool process[3], rounding;
+    std::vector<int> radius;
     unsharp_blur_func blur_v, blur_h;
     unsharp_mask_func unsharp;
     explicit UnsharpMaskData(const VSAPI* vsapi) noexcept : vsapi(vsapi) {}
@@ -9942,7 +9960,399 @@ static void unsharp_box_blur_horizontal_32(
 }
 
 // Based on: https://quasimondo.com/2004/02/25/stackblur-2004/
-static void unsharp_stack_blur_vertical_8(
+static void unsharp_stack1_blur_vertical_8(
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, int src_w, int src_h, ptrdiff_t stride, int radius, bool rounding UNUSED
+) {
+    const uint8_t* ptrs = (const uint8_t*)srcp;
+    uint16_t* ptrd = (uint16_t*)dstp;
+    int border_h = src_h - 1;
+    uint16_t* VS_RESTRICT buf0 = (uint16_t*)_mm_malloc(sizeof(uint16_t) * stride, 64);
+    uint16_t* VS_RESTRICT buf1 = (uint16_t*)_mm_malloc(sizeof(uint16_t) * stride, 64);
+    uint16_t* VS_RESTRICT buf2 = (uint16_t*)_mm_malloc(sizeof(uint16_t) * stride, 64);
+    if (!buf0 || !buf1 || !buf2) {
+        _mm_free(buf0);
+        _mm_free(buf1);
+        _mm_free(buf2);
+        throw std::bad_alloc();
+    }
+    
+    __m256i confine0 = _mm256_set1_epi16(radius + 1);
+    __m256i confine1 = _mm256_set1_epi16((radius + 1) * (radius + 2) >> 1);
+    
+    for (int x = 0; x < src_w; x += 32) {
+        __m256i pix = _mm256_load_si256((const __m256i*)(ptrs + x));
+        __m256i pix0 = _mm256_cvtepu8_epi16(_mm256_extracti128_si256(pix, 0));
+        __m256i pix1 = _mm256_cvtepu8_epi16(_mm256_extracti128_si256(pix, 1));
+        _mm256_store_si256((__m256i*)(buf0 + x + 0), _mm256_mullo_epi16(pix0, confine0));
+        _mm256_store_si256((__m256i*)(buf0 + x + 16), _mm256_mullo_epi16(pix1, confine0));
+        _mm256_store_si256((__m256i*)(buf1 + x + 0), _mm256_mullo_epi16(pix0, confine1));
+        _mm256_store_si256((__m256i*)(buf1 + x + 16), _mm256_mullo_epi16(pix1, confine1));
+        _mm256_store_si256((__m256i*)(buf2 + x + 0), _mm256_setzero_si256());
+        _mm256_store_si256((__m256i*)(buf2 + x + 16), _mm256_setzero_si256());
+    }
+    for (int y = 1; y <= radius; y++) {
+        __m256i weight = _mm256_set1_epi16(radius - y + 1);
+        for (int x = 0; x < src_w; x += 32) {
+            __m256i pix = _mm256_load_si256((const __m256i*)(ptrs + y * stride + x));
+            __m256i pix0 = _mm256_cvtepu8_epi16(_mm256_extracti128_si256(pix, 0));
+            __m256i pix1 = _mm256_cvtepu8_epi16(_mm256_extracti128_si256(pix, 1));
+            __m256i acc0 = _mm256_load_si256((const __m256i*)(buf1 + x + 0));
+            __m256i acc1 = _mm256_load_si256((const __m256i*)(buf1 + x + 16));
+            __m256i incr0 = _mm256_load_si256((const __m256i*)(buf2 + x + 0));
+            __m256i incr1 = _mm256_load_si256((const __m256i*)(buf2 + x + 16));
+            _mm256_store_si256((__m256i*)(buf1 + x + 0), _mm256_add_epi16(acc0, _mm256_mullo_epi16(pix0, weight)));
+            _mm256_store_si256((__m256i*)(buf1 + x + 16), _mm256_add_epi16(acc1, _mm256_mullo_epi16(pix1, weight)));
+            _mm256_store_si256((__m256i*)(buf2 + x + 0), _mm256_add_epi16(incr0, pix0));
+            _mm256_store_si256((__m256i*)(buf2 + x + 16), _mm256_add_epi16(incr1, pix1));
+        }
+    }
+    for (int x = 0; x < src_w; x += 32) {
+        __m256i acc0 = _mm256_load_si256((const __m256i*)(buf1 + x + 0));
+        __m256i acc1 = _mm256_load_si256((const __m256i*)(buf1 + x + 16));
+        _mm256_stream_si256((__m256i*)(ptrd + x + 0), acc0);
+        _mm256_stream_si256((__m256i*)(ptrd + x + 16), acc1);
+    }
+    for (int y = 1; y < src_h; y++) {
+        ptrd += stride;
+        int row0 = y - radius - 1;
+        int row1 = y + radius;
+        if (row0 < 0) row0 = 0;
+        if (row1 > border_h) row1 = border_h;
+        for (int x = 0; x < src_w; x += 32) {
+            __m256i decr0 = _mm256_load_si256((const __m256i*)(buf0 + x + 0));
+            __m256i decr1 = _mm256_load_si256((const __m256i*)(buf0 + x + 16));
+            __m256i acc0 = _mm256_load_si256((const __m256i*)(buf1 + x + 0));
+            __m256i acc1 = _mm256_load_si256((const __m256i*)(buf1 + x + 16));
+            __m256i incr0 = _mm256_load_si256((const __m256i*)(buf2 + x + 0));
+            __m256i incr1 = _mm256_load_si256((const __m256i*)(buf2 + x + 16));
+            acc0 = _mm256_sub_epi16(acc0, decr0);
+            acc1 = _mm256_sub_epi16(acc1, decr1);
+            __m256i pix = _mm256_load_si256((const __m256i*)(ptrs + row0 * stride + x));
+            decr0 = _mm256_sub_epi16(decr0, _mm256_cvtepu8_epi16(_mm256_extracti128_si256(pix, 0)));
+            decr1 = _mm256_sub_epi16(decr1, _mm256_cvtepu8_epi16(_mm256_extracti128_si256(pix, 1)));
+            pix = _mm256_load_si256((const __m256i*)(ptrs + row1 * stride + x));
+            incr0 = _mm256_add_epi16(incr0, _mm256_cvtepu8_epi16(_mm256_extracti128_si256(pix, 0)));
+            incr1 = _mm256_add_epi16(incr1, _mm256_cvtepu8_epi16(_mm256_extracti128_si256(pix, 1)));
+            acc0 = _mm256_add_epi16(acc0, incr0);
+            acc1 = _mm256_add_epi16(acc1, incr1);
+            pix = _mm256_load_si256((const __m256i*)(ptrs + y * stride + x));
+            __m256i pix0 = _mm256_cvtepu8_epi16(_mm256_extracti128_si256(pix, 0));
+            __m256i pix1 = _mm256_cvtepu8_epi16(_mm256_extracti128_si256(pix, 1));
+            decr0 = _mm256_add_epi16(decr0, pix0);
+            decr1 = _mm256_add_epi16(decr1, pix1);
+            incr0 = _mm256_sub_epi16(incr0, pix0);
+            incr1 = _mm256_sub_epi16(incr1, pix1);
+            _mm256_store_si256((__m256i*)(buf0 + x + 0), decr0);
+            _mm256_store_si256((__m256i*)(buf0 + x + 16), decr1);
+            _mm256_store_si256((__m256i*)(buf1 + x + 0), acc0);
+            _mm256_store_si256((__m256i*)(buf1 + x + 16), acc1);
+            _mm256_store_si256((__m256i*)(buf2 + x + 0), incr0);
+            _mm256_store_si256((__m256i*)(buf2 + x + 16), incr1);
+            _mm256_stream_si256((__m256i*)(ptrd + x + 0), acc0);
+            _mm256_stream_si256((__m256i*)(ptrd + x + 16), acc1);
+        }
+    }
+    _mm_sfence();
+    _mm_free(buf2);
+    _mm_free(buf1);
+    _mm_free(buf0);
+}
+
+static void unsharp_stack1_blur_horizontal_8(
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, int src_w, int src_h, ptrdiff_t stride, int radius, bool rounding
+) {
+    const uint16_t* ptrs = (const uint16_t*)srcp;
+    uint8_t* ptrd = (uint8_t*)dstp;
+    int side = radius + 1;
+    side *= side;
+    side *= side;
+    int border_w = src_w - 1;
+    int tail = src_h % 8;
+    int mod8_h = src_h - tail;
+    uint16_t* VS_RESTRICT buf0 = (uint16_t*)_mm_malloc(sizeof(uint16_t) * stride * 8, 64);
+    uint8_t* VS_RESTRICT buf1 = (uint8_t*)_mm_malloc(sizeof(uint8_t) * stride * 8, 64);
+    if (!buf0 || !buf1) {
+        _mm_free(buf0);
+        _mm_free(buf1);
+        throw std::bad_alloc();
+    }
+    
+    __m256i confine0 = _mm256_set1_epi32(radius + 1);
+    __m256i confine1 = _mm256_set1_epi32((radius + 1) * (radius + 2) >> 1);
+    __m256i magic = _mm256_set1_epi32((1ULL << 32ULL) / side);
+    __m256i v_side = _mm256_set1_epi32(side);
+    __m256i half = _mm256_set1_epi32(rounding ? (side / 2) : 0);
+    
+    for (int y = 0; y < mod8_h; y += 8) {
+        transpose_block_into_buf_epi16(ptrs, buf0, stride, src_w);
+        __m256i pix = _mm256_cvtepu16_epi32(_mm_load_si128((const __m128i*)buf0));
+        __m256i decr = _mm256_mullo_epi32(pix, confine0);
+        __m256i incr = _mm256_setzero_si256();
+        __m256i acc = _mm256_mullo_epi32(pix, confine1);
+        for (int x = 1; x <= radius; x++) {
+            pix = _mm256_cvtepu16_epi32(_mm_load_si128((const __m128i*)(buf0 + x * 8)));
+            incr = _mm256_add_epi32(incr, pix);
+            __m256i weight = _mm256_set1_epi32(radius - x + 1);
+            acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(pix, weight));
+        }
+        __m256i res = simd_magic_div_epu32(_mm256_add_epi32(acc, half), v_side, magic);
+        _mm_storel_epi64((__m128i*)buf1, simd_packus_x1_epi32_epu8(res));
+        for (int x = 1; x < src_w; x++) {
+            int col0 = x - radius - 1;
+            int col1 = x + radius;
+            if (col0 < 0) col0 = 0;
+            if (col1 > border_w) col1 = border_w;
+            acc = _mm256_sub_epi32(acc, decr);
+            pix = _mm256_cvtepu16_epi32(_mm_load_si128((const __m128i*)(buf0 + col0 * 8)));
+            decr = _mm256_sub_epi32(decr, pix);
+            pix = _mm256_cvtepu16_epi32(_mm_load_si128((const __m128i*)(buf0 + col1 * 8)));
+            incr = _mm256_add_epi32(incr, pix);
+            acc = _mm256_add_epi32(acc, incr);
+            pix = _mm256_cvtepu16_epi32(_mm_load_si128((const __m128i*)(buf0 + x * 8)));
+            decr = _mm256_add_epi32(decr, pix);
+            incr = _mm256_sub_epi32(incr, pix);
+            res = simd_magic_div_epu32(_mm256_add_epi32(acc, half), v_side, magic);
+            _mm_storel_epi64((__m128i*)(buf1 + x * 8), simd_packus_x1_epi32_epu8(res));
+        }
+        transpose_block_from_buf_epi8(buf1, ptrd, stride, src_w);
+        ptrs += stride * 8;
+        ptrd += stride * 8;
+    }
+    if (tail) {
+        transpose_block_into_buf_with_tail_epi16(ptrs, buf0, stride, src_w, tail);
+        __m256i pix = _mm256_cvtepu16_epi32(_mm_load_si128((const __m128i*)buf0));
+        __m256i decr = _mm256_mullo_epi32(pix, confine0);
+        __m256i incr = _mm256_setzero_si256();
+        __m256i acc = _mm256_mullo_epi32(pix, confine1);
+        for (int x = 1; x <= radius; x++) {
+            pix = _mm256_cvtepu16_epi32(_mm_load_si128((const __m128i*)(buf0 + x * 8)));
+            incr = _mm256_add_epi32(incr, pix);
+            __m256i weight = _mm256_set1_epi32(radius - x + 1);
+            acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(pix, weight));
+        }
+        __m256i res = simd_magic_div_epu32(_mm256_add_epi32(acc, half), v_side, magic);
+        _mm_storel_epi64((__m128i*)buf1, simd_packus_x1_epi32_epu8(res));
+        for (int x = 1; x < src_w; x++) {
+            int col0 = x - radius - 1;
+            int col1 = x + radius;
+            if (col0 < 0) col0 = 0;
+            if (col1 > border_w) col1 = border_w;
+            acc = _mm256_sub_epi32(acc, decr);
+            pix = _mm256_cvtepu16_epi32(_mm_load_si128((const __m128i*)(buf0 + col0 * 8)));
+            decr = _mm256_sub_epi32(decr, pix);
+            pix = _mm256_cvtepu16_epi32(_mm_load_si128((const __m128i*)(buf0 + col1 * 8)));
+            incr = _mm256_add_epi32(incr, pix);
+            acc = _mm256_add_epi32(acc, incr);
+            pix = _mm256_cvtepu16_epi32(_mm_load_si128((const __m128i*)(buf0 + x * 8)));
+            decr = _mm256_add_epi32(decr, pix);
+            incr = _mm256_sub_epi32(incr, pix);
+            res = simd_magic_div_epu32(_mm256_add_epi32(acc, half), v_side, magic);
+            _mm_storel_epi64((__m128i*)(buf1 + x * 8), simd_packus_x1_epi32_epu8(res));
+        }
+        transpose_block_from_buf_with_tail_epi8(buf1, ptrd, stride, src_w, tail);
+    }
+    _mm_sfence();
+    _mm_free(buf1);
+    _mm_free(buf0);
+}
+
+static void unsharp_stack1_blur_vertical_16(
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, int src_w, int src_h, ptrdiff_t stride, int radius, bool rounding UNUSED
+) {
+    const uint16_t* ptrs = (const uint16_t*)srcp;
+    uint32_t* ptrd = (uint32_t*)dstp;
+    int border_h = src_h - 1;
+    uint32_t* VS_RESTRICT buf0 = (uint32_t*)_mm_malloc(sizeof(uint32_t) * stride, 64);
+    uint32_t* VS_RESTRICT buf1 = (uint32_t*)_mm_malloc(sizeof(uint32_t) * stride, 64);
+    uint32_t* VS_RESTRICT buf2 = (uint32_t*)_mm_malloc(sizeof(uint32_t) * stride, 64);
+    if (!buf0 || !buf1 || !buf2) {
+        _mm_free(buf0);
+        _mm_free(buf1);
+        _mm_free(buf2);
+        throw std::bad_alloc();
+    }
+    
+    __m256i confine0 = _mm256_set1_epi32(radius + 1);
+    __m256i confine1 = _mm256_set1_epi32((radius + 1) * (radius + 2) >> 1);
+    
+    for (int x = 0; x < src_w; x += 16) {
+        __m256i pix = _mm256_load_si256((const __m256i*)(ptrs + x));
+        __m256i pix0 = _mm256_cvtepu16_epi32(_mm256_extracti128_si256(pix, 0));
+        __m256i pix1 = _mm256_cvtepu16_epi32(_mm256_extracti128_si256(pix, 1));
+        _mm256_store_si256((__m256i*)(buf0 + x + 0), _mm256_mullo_epi32(pix0, confine0));
+        _mm256_store_si256((__m256i*)(buf0 + x + 8), _mm256_mullo_epi32(pix1, confine0));
+        _mm256_store_si256((__m256i*)(buf1 + x + 0), _mm256_mullo_epi32(pix0, confine1));
+        _mm256_store_si256((__m256i*)(buf1 + x + 8), _mm256_mullo_epi32(pix1, confine1));
+        _mm256_store_si256((__m256i*)(buf2 + x + 0), _mm256_setzero_si256());
+        _mm256_store_si256((__m256i*)(buf2 + x + 8), _mm256_setzero_si256());
+    }
+    for (int y = 1; y <= radius; y++) {
+        __m256i weight = _mm256_set1_epi32(radius - y + 1);
+        for (int x = 0; x < src_w; x += 16) {
+            __m256i pix = _mm256_load_si256((const __m256i*)(ptrs + y * stride + x));
+            __m256i pix0 = _mm256_cvtepu16_epi32(_mm256_extracti128_si256(pix, 0));
+            __m256i pix1 = _mm256_cvtepu16_epi32(_mm256_extracti128_si256(pix, 1));
+            __m256i acc0 = _mm256_load_si256((const __m256i*)(buf1 + x + 0));
+            __m256i acc1 = _mm256_load_si256((const __m256i*)(buf1 + x + 8));
+            __m256i incr0 = _mm256_load_si256((const __m256i*)(buf2 + x + 0));
+            __m256i incr1 = _mm256_load_si256((const __m256i*)(buf2 + x + 8));
+            _mm256_store_si256((__m256i*)(buf1 + x + 0), _mm256_add_epi32(acc0, _mm256_mullo_epi32(pix0, weight)));
+            _mm256_store_si256((__m256i*)(buf1 + x + 8), _mm256_add_epi32(acc1, _mm256_mullo_epi32(pix1, weight)));
+            _mm256_store_si256((__m256i*)(buf2 + x + 0), _mm256_add_epi32(incr0, pix0));
+            _mm256_store_si256((__m256i*)(buf2 + x + 8), _mm256_add_epi32(incr1, pix1));
+        }
+    }
+    for (int x = 0; x < src_w; x += 16) {
+        __m256i acc0 = _mm256_load_si256((const __m256i*)(buf1 + x + 0));
+        __m256i acc1 = _mm256_load_si256((const __m256i*)(buf1 + x + 8));
+        _mm256_stream_si256((__m256i*)(ptrd + x + 0), acc0);
+        _mm256_stream_si256((__m256i*)(ptrd + x + 8), acc1);
+    }
+    for (int y = 1; y < src_h; y++) {
+        ptrd += stride;
+        int row0 = y - radius - 1;
+        int row1 = y + radius;
+        if (row0 < 0) row0 = 0;
+        if (row1 > border_h) row1 = border_h;
+        for (int x = 0; x < src_w; x += 16) {
+            __m256i decr0 = _mm256_load_si256((const __m256i*)(buf0 + x + 0));
+            __m256i decr1 = _mm256_load_si256((const __m256i*)(buf0 + x + 8));
+            __m256i acc0 = _mm256_load_si256((const __m256i*)(buf1 + x + 0));
+            __m256i acc1 = _mm256_load_si256((const __m256i*)(buf1 + x + 8));
+            __m256i incr0 = _mm256_load_si256((const __m256i*)(buf2 + x + 0));
+            __m256i incr1 = _mm256_load_si256((const __m256i*)(buf2 + x + 8));
+            acc0 = _mm256_sub_epi32(acc0, decr0);
+            acc1 = _mm256_sub_epi32(acc1, decr1);
+            __m256i pix = _mm256_load_si256((const __m256i*)(ptrs + row0 * stride + x));
+            decr0 = _mm256_sub_epi32(decr0, _mm256_cvtepu16_epi32(_mm256_extracti128_si256(pix, 0)));
+            decr1 = _mm256_sub_epi32(decr1, _mm256_cvtepu16_epi32(_mm256_extracti128_si256(pix, 1)));
+            pix = _mm256_load_si256((const __m256i*)(ptrs + row1 * stride + x));
+            incr0 = _mm256_add_epi32(incr0, _mm256_cvtepu16_epi32(_mm256_extracti128_si256(pix, 0)));
+            incr1 = _mm256_add_epi32(incr1, _mm256_cvtepu16_epi32(_mm256_extracti128_si256(pix, 1)));
+            acc0 = _mm256_add_epi32(acc0, incr0);
+            acc1 = _mm256_add_epi32(acc1, incr1);
+            pix = _mm256_load_si256((const __m256i*)(ptrs + y * stride + x));
+            __m256i pix0 = _mm256_cvtepu16_epi32(_mm256_extracti128_si256(pix, 0));
+            __m256i pix1 = _mm256_cvtepu16_epi32(_mm256_extracti128_si256(pix, 1));
+            decr0 = _mm256_add_epi32(decr0, pix0);
+            decr1 = _mm256_add_epi32(decr1, pix1);
+            incr0 = _mm256_sub_epi32(incr0, pix0);
+            incr1 = _mm256_sub_epi32(incr1, pix1);
+            _mm256_store_si256((__m256i*)(buf0 + x + 0), decr0);
+            _mm256_store_si256((__m256i*)(buf0 + x + 8), decr1);
+            _mm256_store_si256((__m256i*)(buf1 + x + 0), acc0);
+            _mm256_store_si256((__m256i*)(buf1 + x + 8), acc1);
+            _mm256_store_si256((__m256i*)(buf2 + x + 0), incr0);
+            _mm256_store_si256((__m256i*)(buf2 + x + 8), incr1);
+            _mm256_stream_si256((__m256i*)(ptrd + x + 0), acc0);
+            _mm256_stream_si256((__m256i*)(ptrd + x + 8), acc1);
+        }
+    }
+    _mm_sfence();
+    _mm_free(buf2);
+    _mm_free(buf1);
+    _mm_free(buf0);
+}
+
+static void unsharp_stack1_blur_horizontal_16(
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, int src_w, int src_h, ptrdiff_t stride, int radius, bool rounding
+) {
+    const uint32_t* ptrs = (const uint32_t*)srcp;
+    uint16_t* ptrd = (uint16_t*)dstp;
+    int side = radius + 1;
+    side *= side;
+    side *= side;
+    int border_w = src_w - 1;
+    int tail = src_h % 8;
+    int mod8_h = src_h - tail;
+    uint32_t* VS_RESTRICT buf0 = (uint32_t*)_mm_malloc(sizeof(uint32_t) * stride * 8, 64);
+    uint16_t* VS_RESTRICT buf1 = (uint16_t*)_mm_malloc(sizeof(uint16_t) * stride * 8, 64);
+    if (!buf0 || !buf1) {
+        _mm_free(buf0);
+        _mm_free(buf1);
+        throw std::bad_alloc();
+    }
+    
+    __m256i confine0 = _mm256_set1_epi32(radius + 1);
+    __m256i confine1 = _mm256_set1_epi32((radius + 1) * (radius + 2) >> 1);
+    __m256i magic = _mm256_set1_epi32((1ULL << 32ULL) / side);
+    __m256i v_side = _mm256_set1_epi32(side);
+    __m256i half = _mm256_set1_epi32(rounding ? (side / 2) : 0);
+    
+    for (int y = 0; y < mod8_h; y += 8) {
+        transpose_block_into_buf_epi32(ptrs, buf0, stride, src_w);
+        __m256i pix = _mm256_load_si256((const __m256i*)buf0);
+        __m256i decr = _mm256_mullo_epi32(pix, confine0);
+        __m256i incr = _mm256_setzero_si256();
+        __m256i acc = _mm256_mullo_epi32(pix, confine1);
+        for (int x = 1; x <= radius; x++) {
+            pix = _mm256_load_si256((const __m256i*)(buf0 + x * 8));
+            incr = _mm256_add_epi32(incr, pix);
+            __m256i weight = _mm256_set1_epi32(radius - x + 1);
+            acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(pix, weight));
+        }
+        __m256i res = simd_magic_div_epu32(_mm256_add_epi32(acc, half), v_side, magic);
+        _mm_store_si128((__m128i*)buf1, simd_packus_x1_epi32_epu16(res));
+        for (int x = 1; x < src_w; x++) {
+            int col0 = x - radius - 1;
+            int col1 = x + radius;
+            if (col0 < 0) col0 = 0;
+            if (col1 > border_w) col1 = border_w;
+            acc = _mm256_sub_epi32(acc, decr);
+            pix = _mm256_load_si256((const __m256i*)(buf0 + col0 * 8));
+            decr = _mm256_sub_epi32(decr, pix);
+            pix = _mm256_load_si256((const __m256i*)(buf0 + col1 * 8));
+            incr = _mm256_add_epi32(incr, pix);
+            acc = _mm256_add_epi32(acc, incr);
+            pix = _mm256_load_si256((const __m256i*)(buf0 + x * 8));
+            decr = _mm256_add_epi32(decr, pix);
+            incr = _mm256_sub_epi32(incr, pix);
+            res = simd_magic_div_epu32(_mm256_add_epi32(acc, half), v_side, magic);
+            _mm_store_si128((__m128i*)(buf1 + x * 8), simd_packus_x1_epi32_epu16(res));
+        }
+        transpose_block_from_buf_epi16(buf1, ptrd, stride, src_w);
+        ptrs += stride * 8;
+        ptrd += stride * 8;
+    }
+    if (tail) {
+        transpose_block_into_buf_with_tail_epi32(ptrs, buf0, stride, src_w, tail);
+        __m256i pix = _mm256_load_si256((const __m256i*)buf0);
+        __m256i decr = _mm256_mullo_epi32(pix, confine0);
+        __m256i incr = _mm256_setzero_si256();
+        __m256i acc = _mm256_mullo_epi32(pix, confine1);
+        for (int x = 1; x <= radius; x++) {
+            pix = _mm256_load_si256((const __m256i*)(buf0 + x * 8));
+            incr = _mm256_add_epi32(incr, pix);
+            __m256i weight = _mm256_set1_epi32(radius - x + 1);
+            acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(pix, weight));
+        }
+        __m256i res = simd_magic_div_epu32(_mm256_add_epi32(acc, half), v_side, magic);
+        _mm_store_si128((__m128i*)buf1, simd_packus_x1_epi32_epu16(res));
+        for (int x = 1; x < src_w; x++) {
+            int col0 = x - radius - 1;
+            int col1 = x + radius;
+            if (col0 < 0) col0 = 0;
+            if (col1 > border_w) col1 = border_w;
+            acc = _mm256_sub_epi32(acc, decr);
+            pix = _mm256_load_si256((const __m256i*)(buf0 + col0 * 8));
+            decr = _mm256_sub_epi32(decr, pix);
+            pix = _mm256_load_si256((const __m256i*)(buf0 + col1 * 8));
+            incr = _mm256_add_epi32(incr, pix);
+            acc = _mm256_add_epi32(acc, incr);
+            pix = _mm256_load_si256((const __m256i*)(buf0 + x * 8));
+            decr = _mm256_add_epi32(decr, pix);
+            incr = _mm256_sub_epi32(incr, pix);
+            res = simd_magic_div_epu32(_mm256_add_epi32(acc, half), v_side, magic);
+            _mm_store_si128((__m128i*)(buf1 + x * 8), simd_packus_x1_epi32_epu16(res));
+        }
+        transpose_block_from_buf_with_tail_epi16(buf1, ptrd, stride, src_w, tail);
+    }
+    _mm_sfence();
+    _mm_free(buf1);
+    _mm_free(buf0);
+}
+
+static void unsharp_stack2_blur_vertical_8(
     const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, int src_w, int src_h, ptrdiff_t stride, int radius, bool rounding
 ) {
     const uint8_t* ptrs = (const uint8_t*)srcp;
@@ -10108,7 +10518,7 @@ static void unsharp_stack_blur_vertical_8(
     _mm_free(buf0);
 }
 
-static void unsharp_stack_blur_horizontal_8(
+static void unsharp_stack2_blur_horizontal_8(
     const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, int src_w, int src_h, ptrdiff_t stride, int radius, bool rounding
 ) {
     const uint8_t* ptrs = (const uint8_t*)srcp;
@@ -10205,7 +10615,7 @@ static void unsharp_stack_blur_horizontal_8(
     _mm_free(buf0);
 }
 
-static void unsharp_stack_blur_vertical_16(
+static void unsharp_stack2_blur_vertical_16(
     const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, int src_w, int src_h, ptrdiff_t stride, int radius, bool rounding
 ) {
     const uint16_t* ptrs = (const uint16_t*)srcp;
@@ -10311,7 +10721,7 @@ static void unsharp_stack_blur_vertical_16(
     _mm_free(buf0);
 }
 
-static void unsharp_stack_blur_horizontal_16(
+static void unsharp_stack2_blur_horizontal_16(
     const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, int src_w, int src_h, ptrdiff_t stride, int radius, bool rounding
 ) {
     const uint16_t* ptrs = (const uint16_t*)srcp;
@@ -10408,7 +10818,7 @@ static void unsharp_stack_blur_horizontal_16(
     _mm_free(buf0);
 }
 
-static void unsharp_stack_blur_vertical_32(
+static void unsharp_stack2_blur_vertical_32(
     const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, int src_w, int src_h, ptrdiff_t stride, int radius,
     bool rounding UNUSED
 ) {
@@ -10575,7 +10985,7 @@ static void unsharp_stack_blur_vertical_32(
     _mm_free(buf0);
 }
 
-static void unsharp_stack_blur_horizontal_32(
+static void unsharp_stack2_blur_horizontal_32(
     const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, int src_w, int src_h, ptrdiff_t stride, int radius,
     bool rounding UNUSED
 ) {
@@ -10812,11 +11222,11 @@ static const VSFrame* VS_CC UnsharpMaskGetFrame(
                     void* dstp = (void*)vsapi->getWritePtr(dst, plane);
                     int src_w = vsapi->getFrameWidth(src, plane);
                     int src_h = vsapi->getFrameHeight(src, plane);
-                    d->blur_v(srcp, temp, src_w, src_h, src_stride, d->radius, d->rounding);
-                    d->blur_h(temp, dstp, src_w, src_h, src_stride, d->radius, d->rounding);
-                    for (int i = 1; i < d->passes; i++) {
-                        d->blur_v(dstp, temp, src_w, src_h, src_stride, d->radius, d->rounding);
-                        d->blur_h(temp, dstp, src_w, src_h, src_stride, d->radius, d->rounding);
+                    d->blur_v(srcp, temp, src_w, src_h, src_stride, d->radius[0], d->rounding);
+                    d->blur_h(temp, dstp, src_w, src_h, src_stride, d->radius[0], d->rounding);
+                    for (size_t i = 1; i < d->radius.size(); i++) {
+                        d->blur_v(dstp, temp, src_w, src_h, src_stride, d->radius[i], d->rounding);
+                        d->blur_h(temp, dstp, src_w, src_h, src_stride, d->radius[i], d->rounding);
                     }
                     d->unsharp(srcp, dstp, src_w, src_h, src_stride, d->strength, d->threshold, fi->bitsPerSample);
                 }
@@ -10858,17 +11268,21 @@ static void VS_CC UnsharpMaskCreate(
         return;
     }
     
-    d->radius = vsapi->mapGetIntSaturated(in, "radius", 0, &err);
-    if (err) {
-        d->radius = 3;
+    int radius_n = vsapi->mapNumElements(in, "radius");
+    if (radius_n <= 0) {
+        d->radius.emplace_back(3);
     }
-    if (d->radius < 1 || d->radius > 127) {
-        vsapi->mapSetError(out, "UnsharpMask: \"radius\" must be between 1 and 127");
-        return;
-    }
-    if (d->radius > (std::min(d->vi->width, d->vi->height) - 1) / 2) {
-        vsapi->mapSetError(out, "UnsharpMask: \"radius\" must be less than or equal to (min(width,height)-1)/2");
-        return;
+    for (int i = 0; i < radius_n; i++) {
+        int temp = vsapi->mapGetIntSaturated(in, "radius", i, nullptr);
+        if (temp < 1 || temp > 127) {
+            vsapi->mapSetError(out, "UnsharpMask: \"radius\" must be between 1 and 127");
+            return;
+        }
+        if (temp > (std::min(d->vi->width, d->vi->height) - 1) / 2) {
+            vsapi->mapSetError(out, "UnsharpMask: \"radius\" must be less than or equal to (min(width,height)-1)/2");
+            return;
+        }
+        d->radius.emplace_back(temp);
     }
     
     d->threshold = vsapi->mapGetIntSaturated(in, "threshold", 0, &err);
@@ -10877,15 +11291,6 @@ static void VS_CC UnsharpMaskCreate(
     }
     if (d->threshold < 0 || d->threshold > 255) {
         vsapi->mapSetError(out, "UnsharpMask: \"threshold\" must be between 0 and 255");
-        return;
-    }
-    
-    d->passes = vsapi->mapGetIntSaturated(in, "passes", 0, &err);
-    if (err) {
-        d->passes = 1;
-    }
-    if (d->passes < 1 || d->passes > 16) {
-        vsapi->mapSetError(out, "UnsharpMask: \"passes\" must be between 1 and 16");
         return;
     }
     
@@ -10937,20 +11342,21 @@ static void VS_CC UnsharpMaskCreate(
             d->scale = 1;
         }
     } else if (mode == "stack") {
+        bool is_overflow = *std::max_element(d->radius.begin(), d->radius.end()) > 15;
         if (d->vi->format.bytesPerSample == 1) {
-            d->blur_v = unsharp_stack_blur_vertical_8;
-            d->blur_h = unsharp_stack_blur_horizontal_8;
+            d->blur_v = is_overflow ? unsharp_stack2_blur_vertical_8 : unsharp_stack1_blur_vertical_8;
+            d->blur_h = is_overflow ? unsharp_stack2_blur_horizontal_8 : unsharp_stack1_blur_horizontal_8;
             d->unsharp = unsharp_mask_8;
-            d->scale = 1;
+            d->scale = is_overflow ? 1 : 2;
         } else if (d->vi->format.bytesPerSample == 2) {
-            d->blur_v = unsharp_stack_blur_vertical_16;
-            d->blur_h = unsharp_stack_blur_horizontal_16;
+            d->blur_v = is_overflow ? unsharp_stack2_blur_vertical_16 : unsharp_stack1_blur_vertical_16;
+            d->blur_h = is_overflow ? unsharp_stack2_blur_horizontal_16 : unsharp_stack1_blur_horizontal_16;
             d->unsharp = unsharp_mask_16;
             d->threshold <<= d->vi->format.bitsPerSample - 8;
-            d->scale = 1;
+            d->scale = is_overflow ? 1 : 2;
         } else {
-            d->blur_v = unsharp_stack_blur_vertical_32;
-            d->blur_h = unsharp_stack_blur_horizontal_32;
+            d->blur_v = unsharp_stack2_blur_vertical_32;
+            d->blur_h = unsharp_stack2_blur_horizontal_32;
             d->unsharp = unsharp_mask_32;
             d->scale = 1;
         }
@@ -39236,7 +39642,7 @@ static void VS_CC BinarizeCreate(
 }
 
 VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI* vspapi) {
-    vspapi->configPlugin("com.artyfox.plugins", "artyfox", "A disjointed set of filters", VS_MAKE_VERSION(25, 1), VAPOURSYNTH_API_VERSION, 0, plugin);
+    vspapi->configPlugin("com.artyfox.plugins", "artyfox", "A disjointed set of filters", VS_MAKE_VERSION(25, 2), VAPOURSYNTH_API_VERSION, 0, plugin);
     vspapi->registerFunction(
         "BitDepth",
         "clip:vnode;"
@@ -39350,7 +39756,7 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
         "AverageFields",
         "clip:vnode;"
         "weight:float:opt;"
-        "shift:float:opt;",
+        "shift:float[]:opt;",
         "clip:vnode;",
         AverageFieldsCreate,
         nullptr,
@@ -39360,10 +39766,9 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
         "UnsharpMask",
         "clip:vnode;"
         "strength:int:opt;"
-        "radius:int:opt;"
+        "radius:int[]:opt;"
         "threshold:int:opt;"
         "mode:data:opt;"
-        "passes:int:opt;"
         "rounding:int:opt;"
         "planes:int[]:opt;",
         "clip:vnode;",
