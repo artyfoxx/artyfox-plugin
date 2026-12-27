@@ -317,9 +317,9 @@ Repairs unwanted artifacts from (but not limited to) RemoveGrain. The border pix
   * `5...9`: As RemoveGrain 5-9 with the center included in each line pair.
   * `10`: Replaced by the pixel of the `3x3` nearest to it.
   * `11`: Same as 1.
-  * `12..14`: As RemoveGrain 2, 3, 4 on the 8 neighbours, the range extended to `c`.
+  * `12...14`: As RemoveGrain 2, 3, 4 on the 8 neighbours, the range extended to `c`.
   * `15, 16`: As RemoveGrain 5, 6: the line pair is chosen by `c`, the pixel clipped to that line extended to `c`. Mode 16 restores thin lines, with a good chance even their end points.
-  * `1, 18`: As RemoveGrain 17, 18, the range extended to `c`.
+  * `17, 18`: As RemoveGrain 17, 18, the range extended to `c`.
   * `19`: Clipped to `c` +/- (the smallest difference between c and its neighbours).
   * `20`: As 19, with the second smallest difference.
   * `21`: Clipped to `c` +/- (the smallest distance of `c` to the range of a line pair).
