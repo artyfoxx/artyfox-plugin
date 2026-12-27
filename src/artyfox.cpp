@@ -7264,7 +7264,17 @@ public:
     ~MetricData() { vsapi->freeNode(node0); vsapi->freeNode(node1); }
 };
 
-#define SIMD_CLAMP_PS(v, min, max) _mm256_max_ps(_mm256_min_ps(v, max), min)
+static inline __m256i simd_clamp_epu8(__m256i x, __m256i lo, __m256i hi) noexcept {
+    return _mm256_max_epu8(_mm256_min_epu8(x, hi), lo);
+}
+
+static inline __m256i simd_clamp_epu16(__m256i x, __m256i lo, __m256i hi) noexcept {
+    return _mm256_max_epu16(_mm256_min_epu16(x, hi), lo);
+}
+
+static inline __m256 simd_clamp_ps(__m256 x, __m256 lo, __m256 hi) noexcept {
+    return _mm256_max_ps(_mm256_min_ps(x, hi), lo);
+}
 
 static double metric_relative_error(
     const float* VS_RESTRICT srcp0, const float* VS_RESTRICT srcp1, int src_w, int src_h, ptrdiff_t stride, double thr
@@ -7285,8 +7295,8 @@ static double metric_relative_error(
     for (int y = 0; y < src_h; y++) {
         int x = 0;
         for (; x < mod8_w; x += 8) {
-            __m256 pix0 = SIMD_CLAMP_PS(_mm256_load_ps(srcp0 + x), vmin, vmax);
-            __m256 pix1 = SIMD_CLAMP_PS(_mm256_load_ps(srcp1 + x), vmin, vmax);
+            __m256 pix0 = simd_clamp_ps(_mm256_load_ps(srcp0 + x), vmin, vmax);
+            __m256 pix1 = simd_clamp_ps(_mm256_load_ps(srcp1 + x), vmin, vmax);
             __m256d pix0_0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d pix0_1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
             __m256d sub0 = simd_abs_pd(_mm256_sub_pd(pix0_0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
@@ -7299,8 +7309,8 @@ static double metric_relative_error(
             acc1 = _mm256_fmadd_pd(pix0_1, pix0_1, acc1);
         }
         if (tail) {
-            __m256 pix0 = SIMD_CLAMP_PS(_mm256_maskload_ps(srcp0 + x, tail_mask), vmin, vmax);
-            __m256 pix1 = SIMD_CLAMP_PS(_mm256_maskload_ps(srcp1 + x, tail_mask), vmin, vmax);
+            __m256 pix0 = simd_clamp_ps(_mm256_maskload_ps(srcp0 + x, tail_mask), vmin, vmax);
+            __m256 pix1 = simd_clamp_ps(_mm256_maskload_ps(srcp1 + x, tail_mask), vmin, vmax);
             __m256d pix0_0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d pix0_1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
             __m256d sub0 = simd_abs_pd(_mm256_sub_pd(pix0_0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
@@ -7337,8 +7347,8 @@ static double metric_rmse(
     for (int y = 0; y < src_h; y++) {
         int x = 0;
         for (; x < mod8_w; x += 8) {
-            __m256 pix0 = SIMD_CLAMP_PS(_mm256_load_ps(srcp0 + x), vmin, vmax);
-            __m256 pix1 = SIMD_CLAMP_PS(_mm256_load_ps(srcp1 + x), vmin, vmax);
+            __m256 pix0 = simd_clamp_ps(_mm256_load_ps(srcp0 + x), vmin, vmax);
+            __m256 pix1 = simd_clamp_ps(_mm256_load_ps(srcp1 + x), vmin, vmax);
             __m256d temp0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d temp1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
             temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
@@ -7349,8 +7359,8 @@ static double metric_rmse(
             acc = _mm256_fmadd_pd(temp1, temp1, acc);
         }
         if (tail) {
-            __m256 pix0 = SIMD_CLAMP_PS(_mm256_maskload_ps(srcp0 + x, tail_mask), vmin, vmax);
-            __m256 pix1 = SIMD_CLAMP_PS(_mm256_maskload_ps(srcp1 + x, tail_mask), vmin, vmax);
+            __m256 pix0 = simd_clamp_ps(_mm256_maskload_ps(srcp0 + x, tail_mask), vmin, vmax);
+            __m256 pix1 = simd_clamp_ps(_mm256_maskload_ps(srcp1 + x, tail_mask), vmin, vmax);
             __m256d temp0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d temp1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
             temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
@@ -7385,8 +7395,8 @@ static double metric_psnr(
     for (int y = 0; y < src_h; y++) {
         int x = 0;
         for (; x < mod8_w; x += 8) {
-            __m256 pix0 = SIMD_CLAMP_PS(_mm256_load_ps(srcp0 + x), vmin, vmax);
-            __m256 pix1 = SIMD_CLAMP_PS(_mm256_load_ps(srcp1 + x), vmin, vmax);
+            __m256 pix0 = simd_clamp_ps(_mm256_load_ps(srcp0 + x), vmin, vmax);
+            __m256 pix1 = simd_clamp_ps(_mm256_load_ps(srcp1 + x), vmin, vmax);
             __m256d temp0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d temp1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
             temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
@@ -7397,8 +7407,8 @@ static double metric_psnr(
             acc = _mm256_fmadd_pd(temp1, temp1, acc);
         }
         if (tail) {
-            __m256 pix0 = SIMD_CLAMP_PS(_mm256_maskload_ps(srcp0 + x, tail_mask), vmin, vmax);
-            __m256 pix1 = SIMD_CLAMP_PS(_mm256_maskload_ps(srcp1 + x, tail_mask), vmin, vmax);
+            __m256 pix0 = simd_clamp_ps(_mm256_maskload_ps(srcp0 + x, tail_mask), vmin, vmax);
+            __m256 pix1 = simd_clamp_ps(_mm256_maskload_ps(srcp1 + x, tail_mask), vmin, vmax);
             __m256d temp0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d temp1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
             temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
@@ -7433,8 +7443,8 @@ static double metric_msad(
     for (int y = 0; y < src_h; y++) {
         int x = 0;
         for (; x < mod8_w; x += 8) {
-            __m256 pix0 = SIMD_CLAMP_PS(_mm256_load_ps(srcp0 + x), vmin, vmax);
-            __m256 pix1 = SIMD_CLAMP_PS(_mm256_load_ps(srcp1 + x), vmin, vmax);
+            __m256 pix0 = simd_clamp_ps(_mm256_load_ps(srcp0 + x), vmin, vmax);
+            __m256 pix1 = simd_clamp_ps(_mm256_load_ps(srcp1 + x), vmin, vmax);
             __m256d temp0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d temp1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
             temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
@@ -7445,8 +7455,8 @@ static double metric_msad(
             acc = _mm256_add_pd(temp1, acc);
         }
         if (tail) {
-            __m256 pix0 = SIMD_CLAMP_PS(_mm256_maskload_ps(srcp0 + x, tail_mask), vmin, vmax);
-            __m256 pix1 = SIMD_CLAMP_PS(_mm256_maskload_ps(srcp1 + x, tail_mask), vmin, vmax);
+            __m256 pix0 = simd_clamp_ps(_mm256_maskload_ps(srcp0 + x, tail_mask), vmin, vmax);
+            __m256 pix1 = simd_clamp_ps(_mm256_maskload_ps(srcp1 + x, tail_mask), vmin, vmax);
             __m256d temp0 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0));
             __m256d temp1 = _mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1));
             temp0 = simd_abs_pd(_mm256_sub_pd(temp0, _mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0))));
@@ -7486,8 +7496,8 @@ static double metric_pearson(
     for (int y = 0; y < src_h; y++) {
         int x = 0;
         for (; x < mod8_w; x += 8) {
-            __m256 pix0 = SIMD_CLAMP_PS(_mm256_load_ps(srcp0 + x), vmin, vmax);
-            __m256 pix1 = SIMD_CLAMP_PS(_mm256_load_ps(srcp1 + x), vmin, vmax);
+            __m256 pix0 = simd_clamp_ps(_mm256_load_ps(srcp0 + x), vmin, vmax);
+            __m256 pix1 = simd_clamp_ps(_mm256_load_ps(srcp1 + x), vmin, vmax);
             __m256d pix0_0 = _mm256_sub_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0)), mean0);
             __m256d pix0_1 = _mm256_sub_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1)), mean0);
             __m256d pix1_0 = _mm256_sub_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0)), mean1);
@@ -7500,8 +7510,8 @@ static double metric_pearson(
             acc2 = _mm256_fmadd_pd(pix1_1, pix1_1, acc2);
         }
         if (tail) {
-            __m256 pix0 = SIMD_CLAMP_PS(_mm256_maskload_ps(srcp0 + x, tail_mask), vmin, vmax);
-            __m256 pix1 = SIMD_CLAMP_PS(_mm256_maskload_ps(srcp1 + x, tail_mask), vmin, vmax);
+            __m256 pix0 = simd_clamp_ps(_mm256_maskload_ps(srcp0 + x, tail_mask), vmin, vmax);
+            __m256 pix1 = simd_clamp_ps(_mm256_maskload_ps(srcp1 + x, tail_mask), vmin, vmax);
             __m256d pix0_0 = _mm256_and_pd(_mm256_sub_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 0)), mean0), sub_mask0);
             __m256d pix0_1 = _mm256_and_pd(_mm256_sub_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(pix0, 1)), mean0), sub_mask1);
             __m256d pix1_0 = _mm256_and_pd(_mm256_sub_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(pix1, 0)), mean1), sub_mask0);
@@ -7647,22 +7657,22 @@ static double metric_ssim(
     
     for(int y = 0; y < src_h - 7; y++) {
         for(int x = 0; x < src_w - 7; x++) {
-            __m256 pix0_0 = SIMD_CLAMP_PS(_mm256_loadu_ps(srcp0 + stride * 0 + x), vmin, vmax);
-            __m256 pix0_1 = SIMD_CLAMP_PS(_mm256_loadu_ps(srcp0 + stride * 1 + x), vmin, vmax);
-            __m256 pix0_2 = SIMD_CLAMP_PS(_mm256_loadu_ps(srcp0 + stride * 2 + x), vmin, vmax);
-            __m256 pix0_3 = SIMD_CLAMP_PS(_mm256_loadu_ps(srcp0 + stride * 3 + x), vmin, vmax);
-            __m256 pix0_4 = SIMD_CLAMP_PS(_mm256_loadu_ps(srcp0 + stride * 4 + x), vmin, vmax);
-            __m256 pix0_5 = SIMD_CLAMP_PS(_mm256_loadu_ps(srcp0 + stride * 5 + x), vmin, vmax);
-            __m256 pix0_6 = SIMD_CLAMP_PS(_mm256_loadu_ps(srcp0 + stride * 6 + x), vmin, vmax);
-            __m256 pix0_7 = SIMD_CLAMP_PS(_mm256_loadu_ps(srcp0 + stride * 7 + x), vmin, vmax);
-            __m256 pix1_0 = SIMD_CLAMP_PS(_mm256_loadu_ps(srcp1 + stride * 0 + x), vmin, vmax);
-            __m256 pix1_1 = SIMD_CLAMP_PS(_mm256_loadu_ps(srcp1 + stride * 1 + x), vmin, vmax);
-            __m256 pix1_2 = SIMD_CLAMP_PS(_mm256_loadu_ps(srcp1 + stride * 2 + x), vmin, vmax);
-            __m256 pix1_3 = SIMD_CLAMP_PS(_mm256_loadu_ps(srcp1 + stride * 3 + x), vmin, vmax);
-            __m256 pix1_4 = SIMD_CLAMP_PS(_mm256_loadu_ps(srcp1 + stride * 4 + x), vmin, vmax);
-            __m256 pix1_5 = SIMD_CLAMP_PS(_mm256_loadu_ps(srcp1 + stride * 5 + x), vmin, vmax);
-            __m256 pix1_6 = SIMD_CLAMP_PS(_mm256_loadu_ps(srcp1 + stride * 6 + x), vmin, vmax);
-            __m256 pix1_7 = SIMD_CLAMP_PS(_mm256_loadu_ps(srcp1 + stride * 7 + x), vmin, vmax);
+            __m256 pix0_0 = simd_clamp_ps(_mm256_loadu_ps(srcp0 + stride * 0 + x), vmin, vmax);
+            __m256 pix0_1 = simd_clamp_ps(_mm256_loadu_ps(srcp0 + stride * 1 + x), vmin, vmax);
+            __m256 pix0_2 = simd_clamp_ps(_mm256_loadu_ps(srcp0 + stride * 2 + x), vmin, vmax);
+            __m256 pix0_3 = simd_clamp_ps(_mm256_loadu_ps(srcp0 + stride * 3 + x), vmin, vmax);
+            __m256 pix0_4 = simd_clamp_ps(_mm256_loadu_ps(srcp0 + stride * 4 + x), vmin, vmax);
+            __m256 pix0_5 = simd_clamp_ps(_mm256_loadu_ps(srcp0 + stride * 5 + x), vmin, vmax);
+            __m256 pix0_6 = simd_clamp_ps(_mm256_loadu_ps(srcp0 + stride * 6 + x), vmin, vmax);
+            __m256 pix0_7 = simd_clamp_ps(_mm256_loadu_ps(srcp0 + stride * 7 + x), vmin, vmax);
+            __m256 pix1_0 = simd_clamp_ps(_mm256_loadu_ps(srcp1 + stride * 0 + x), vmin, vmax);
+            __m256 pix1_1 = simd_clamp_ps(_mm256_loadu_ps(srcp1 + stride * 1 + x), vmin, vmax);
+            __m256 pix1_2 = simd_clamp_ps(_mm256_loadu_ps(srcp1 + stride * 2 + x), vmin, vmax);
+            __m256 pix1_3 = simd_clamp_ps(_mm256_loadu_ps(srcp1 + stride * 3 + x), vmin, vmax);
+            __m256 pix1_4 = simd_clamp_ps(_mm256_loadu_ps(srcp1 + stride * 4 + x), vmin, vmax);
+            __m256 pix1_5 = simd_clamp_ps(_mm256_loadu_ps(srcp1 + stride * 5 + x), vmin, vmax);
+            __m256 pix1_6 = simd_clamp_ps(_mm256_loadu_ps(srcp1 + stride * 6 + x), vmin, vmax);
+            __m256 pix1_7 = simd_clamp_ps(_mm256_loadu_ps(srcp1 + stride * 7 + x), vmin, vmax);
             
             double mean0 = simd_mean_8x8_ps(pix0_0, pix0_1, pix0_2, pix0_3, pix0_4, pix0_5, pix0_6, pix0_7);
             double mean1 = simd_mean_8x8_ps(pix1_0, pix1_1, pix1_2, pix1_3, pix1_4, pix1_5, pix1_6, pix1_7);
@@ -21483,12 +21493,12 @@ static void VS_CC MedianBlurCreate(
 }
 
 using remove_grain_mode_func = void (*)(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx
 );
 
 using remove_grain_shell_func = void (*)(
     remove_grain_mode_func mode, const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp,
-    int src_w, int src_h, ptrdiff_t stride
+    int src_w, int src_h, ptrdiff_t stride, int ctx
 );
 
 struct RemoveGrainData {
@@ -21503,8 +21513,50 @@ public:
     ~RemoveGrainData() { vsapi->freeNode(node); }
 };
 
+static inline __m256i simd_srli_epi8(__m256i x, int count) noexcept {
+    return _mm256_and_si256(_mm256_srli_epi16(x, count), _mm256_set1_epi8(0xFF >> count));
+}
+
+static inline __m256i simd_floor_avg_epu8(__m256i x, __m256i y) noexcept {
+    __m256i temp = simd_srli_epi8(_mm256_xor_si256(x, y), 1);
+    return _mm256_adds_epu8(temp, _mm256_and_si256(x, y));
+}
+
+static inline __m256i simd_floor_avg_epu16(__m256i x, __m256i y) noexcept {
+    __m256i temp = _mm256_srli_epi16(_mm256_xor_si256(x, y), 1);
+    return _mm256_adds_epu16(temp, _mm256_and_si256(x, y));
+}
+
+static inline __m256i simd_abs_diff_epu8(__m256i x, __m256i y) noexcept {
+    return _mm256_or_si256(_mm256_subs_epu8(x, y), _mm256_subs_epu8(y, x));
+}
+
+static inline __m256i simd_abs_diff_epu16(__m256i x, __m256i y) noexcept {
+    return _mm256_or_si256(_mm256_subs_epu16(x, y), _mm256_subs_epu16(y, x));
+}
+
+static inline __m256 simd_abs_diff_ps(__m256 x, __m256 y) noexcept {
+    return simd_abs_ps(_mm256_sub_ps(x, y));
+}
+
+static inline __m256 simd_sub_zero_ps(__m256 x, __m256 y) noexcept {
+    return _mm256_max_ps(_mm256_sub_ps(x, y), _mm256_setzero_ps());
+}
+
+static inline __m256 simd_sub_mhalf_ps(__m256 x, __m256 y) noexcept {
+    return _mm256_max_ps(_mm256_sub_ps(x, y), _mm256_set1_ps(-0.5F));
+}
+
+static inline __m256 simd_add_one_ps(__m256 x, __m256 y) noexcept {
+    return _mm256_min_ps(_mm256_add_ps(x, y), _mm256_set1_ps(1.0F));
+}
+
+static inline __m256 simd_add_phalf_ps(__m256 x, __m256 y) noexcept {
+    return _mm256_min_ps(_mm256_add_ps(x, y), _mm256_set1_ps(0.5F));
+}
+
 static void remove_grain_mode01_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -21517,15 +21569,19 @@ static void remove_grain_mode01_8(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
-    __m256i vmax = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(pix0_0, pix0_1), pix0_2), pix1_0);
-    vmax = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(vmax, pix1_2), pix2_0), pix2_1), pix2_2);
-    __m256i vmin = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(pix0_0, pix0_1), pix0_2), pix1_0);
-    vmin = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(vmin, pix1_2), pix2_0), pix2_1), pix2_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu8(_mm256_min_epu8(pix1_1, vmax), vmin));
+    __m256i vmin = _mm256_min_epu8(
+        _mm256_min_epu8(_mm256_min_epu8(pix0_0, pix0_1), _mm256_min_epu8(pix0_2, pix1_0)),
+        _mm256_min_epu8(_mm256_min_epu8(pix1_2, pix2_0), _mm256_min_epu8(pix2_1, pix2_2))
+    );
+    __m256i vmax = _mm256_max_epu8(
+        _mm256_max_epu8(_mm256_max_epu8(pix0_0, pix0_1), _mm256_max_epu8(pix0_2, pix1_0)),
+        _mm256_max_epu8(_mm256_max_epu8(pix1_2, pix2_0), _mm256_max_epu8(pix2_1, pix2_2))
+    );
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu8(pix1_1, vmin, vmax));
 }
 
 static void remove_grain_mode01_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -21538,15 +21594,19 @@ static void remove_grain_mode01_16(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
-    __m256i vmax = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(pix0_0, pix0_1), pix0_2), pix1_0);
-    vmax = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(vmax, pix1_2), pix2_0), pix2_1), pix2_2);
-    __m256i vmin = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(pix0_0, pix0_1), pix0_2), pix1_0);
-    vmin = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(vmin, pix1_2), pix2_0), pix2_1), pix2_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu16(_mm256_min_epu16(pix1_1, vmax), vmin));
+    __m256i vmin = _mm256_min_epu16(
+        _mm256_min_epu16(_mm256_min_epu16(pix0_0, pix0_1), _mm256_min_epu16(pix0_2, pix1_0)),
+        _mm256_min_epu16(_mm256_min_epu16(pix1_2, pix2_0), _mm256_min_epu16(pix2_1, pix2_2))
+    );
+    __m256i vmax = _mm256_max_epu16(
+        _mm256_max_epu16(_mm256_max_epu16(pix0_0, pix0_1), _mm256_max_epu16(pix0_2, pix1_0)),
+        _mm256_max_epu16(_mm256_max_epu16(pix1_2, pix2_0), _mm256_max_epu16(pix2_1, pix2_2))
+    );
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu16(pix1_1, vmin, vmax));
 }
 
 static void remove_grain_mode01_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -21559,15 +21619,19 @@ static void remove_grain_mode01_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
-    __m256 vmax = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(pix0_0, pix0_1), pix0_2), pix1_0);
-    vmax = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(_mm256_max_ps(vmax, pix1_2), pix2_0), pix2_1), pix2_2);
-    __m256 vmin = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(pix0_0, pix0_1), pix0_2), pix1_0);
-    vmin = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(vmin, pix1_2), pix2_0), pix2_1), pix2_2);
-    _mm256_storeu_ps(ptrd + x, _mm256_max_ps(_mm256_min_ps(pix1_1, vmax), vmin));
+    __m256 vmin = _mm256_min_ps(
+        _mm256_min_ps(_mm256_min_ps(pix0_0, pix0_1), _mm256_min_ps(pix0_2, pix1_0)),
+        _mm256_min_ps(_mm256_min_ps(pix1_2, pix2_0), _mm256_min_ps(pix2_1, pix2_2))
+    );
+    __m256 vmax = _mm256_max_ps(
+        _mm256_max_ps(_mm256_max_ps(pix0_0, pix0_1), _mm256_max_ps(pix0_2, pix1_0)),
+        _mm256_max_ps(_mm256_max_ps(pix1_2, pix2_0), _mm256_max_ps(pix2_1, pix2_2))
+    );
+    _mm256_storeu_ps(ptrd + x, simd_clamp_ps(pix1_1, vmin, vmax));
 }
 
 static void remove_grain_mode02_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -21581,11 +21645,11 @@ static void remove_grain_mode02_8(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
     SIMD_SORT8_EPU8(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu8(_mm256_min_epu8(pix1_1, pix2_1), pix0_1));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu8(pix1_1, pix0_1, pix2_1));
 }
 
 static void remove_grain_mode02_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -21599,11 +21663,11 @@ static void remove_grain_mode02_16(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
     SIMD_SORT8_EPU16(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu16(_mm256_min_epu16(pix1_1, pix2_1), pix0_1));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu16(pix1_1, pix0_1, pix2_1));
 }
 
 static void remove_grain_mode02_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -21617,11 +21681,11 @@ static void remove_grain_mode02_32(
     __m256 pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
     SIMD_SORT8_PS(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_ps(ptrd + x, _mm256_max_ps(_mm256_min_ps(pix1_1, pix2_1), pix0_1));
+    _mm256_storeu_ps(ptrd + x, simd_clamp_ps(pix1_1, pix0_1, pix2_1));
 }
 
 static void remove_grain_mode03_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -21635,11 +21699,11 @@ static void remove_grain_mode03_8(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
     SIMD_SORT8_EPU8(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu8(_mm256_min_epu8(pix1_1, pix2_0), pix0_2));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu8(pix1_1, pix0_2, pix2_0));
 }
 
 static void remove_grain_mode03_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -21653,11 +21717,11 @@ static void remove_grain_mode03_16(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
     SIMD_SORT8_EPU16(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu16(_mm256_min_epu16(pix1_1, pix2_0), pix0_2));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu16(pix1_1, pix0_2, pix2_0));
 }
 
 static void remove_grain_mode03_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -21671,11 +21735,11 @@ static void remove_grain_mode03_32(
     __m256 pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
     SIMD_SORT8_PS(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_ps(ptrd + x, _mm256_max_ps(_mm256_min_ps(pix1_1, pix2_0), pix0_2));
+    _mm256_storeu_ps(ptrd + x, simd_clamp_ps(pix1_1, pix0_2, pix2_0));
 }
 
 static void remove_grain_mode04_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -21689,11 +21753,11 @@ static void remove_grain_mode04_8(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
     SIMD_SORT8_EPU8(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu8(_mm256_min_epu8(pix1_1, pix1_2), pix1_0));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu8(pix1_1, pix1_0, pix1_2));
 }
 
 static void remove_grain_mode04_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -21707,11 +21771,11 @@ static void remove_grain_mode04_16(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
     SIMD_SORT8_EPU16(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu16(_mm256_min_epu16(pix1_1, pix1_2), pix1_0));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu16(pix1_1, pix1_0, pix1_2));
 }
 
 static void remove_grain_mode04_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -21725,11 +21789,11 @@ static void remove_grain_mode04_32(
     __m256 pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
     SIMD_SORT8_PS(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_ps(ptrd + x, _mm256_max_ps(_mm256_min_ps(pix1_1, pix1_2), pix1_0));
+    _mm256_storeu_ps(ptrd + x, simd_clamp_ps(pix1_1, pix1_0, pix1_2));
 }
 
 static void remove_grain_mode05_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -21742,15 +21806,23 @@ static void remove_grain_mode05_8(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
-    __m256i c0 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, _mm256_max_epu8(pix0_0, pix2_2)), _mm256_min_epu8(pix0_0, pix2_2));
-    __m256i c1 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, _mm256_max_epu8(pix0_1, pix2_1)), _mm256_min_epu8(pix0_1, pix2_1));
-    __m256i c2 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, _mm256_max_epu8(pix0_2, pix2_0)), _mm256_min_epu8(pix0_2, pix2_0));
-    __m256i c3 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, _mm256_max_epu8(pix1_0, pix1_2)), _mm256_min_epu8(pix1_0, pix1_2));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, c0), _mm256_subs_epu8(c0, pix1_1));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, c1), _mm256_subs_epu8(c1, pix1_1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, c2), _mm256_subs_epu8(c2, pix1_1));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, c3), _mm256_subs_epu8(c3, pix1_1));
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
+    __m256i mal0 = _mm256_max_epu8(pix0_0, pix2_2);
+    __m256i mil0 = _mm256_min_epu8(pix0_0, pix2_2);
+    __m256i mal1 = _mm256_max_epu8(pix0_1, pix2_1);
+    __m256i mil1 = _mm256_min_epu8(pix0_1, pix2_1);
+    __m256i mal2 = _mm256_max_epu8(pix0_2, pix2_0);
+    __m256i mil2 = _mm256_min_epu8(pix0_2, pix2_0);
+    __m256i mal3 = _mm256_max_epu8(pix1_0, pix1_2);
+    __m256i mil3 = _mm256_min_epu8(pix1_0, pix1_2);
+    __m256i c0 = simd_clamp_epu8(pix1_1, mil0, mal0);
+    __m256i c1 = simd_clamp_epu8(pix1_1, mil1, mal1);
+    __m256i c2 = simd_clamp_epu8(pix1_1, mil2, mal2);
+    __m256i c3 = simd_clamp_epu8(pix1_1, mil3, mal3);
+    __m256i d0 = simd_abs_diff_epu8(pix1_1, c0);
+    __m256i d1 = simd_abs_diff_epu8(pix1_1, c1);
+    __m256i d2 = simd_abs_diff_epu8(pix1_1, c2);
+    __m256i d3 = simd_abs_diff_epu8(pix1_1, c3);
+    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3));
     __m256i temp = _mm256_blendv_epi8(c0, c2, _mm256_cmpeq_epi8(mind, d2));
     temp = _mm256_blendv_epi8(temp, c1, _mm256_cmpeq_epi8(mind, d1));
     temp = _mm256_blendv_epi8(temp, c3, _mm256_cmpeq_epi8(mind, d3));
@@ -21758,7 +21830,7 @@ static void remove_grain_mode05_8(
 }
 
 static void remove_grain_mode05_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -21771,15 +21843,23 @@ static void remove_grain_mode05_16(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
-    __m256i c0 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, _mm256_max_epu16(pix0_0, pix2_2)), _mm256_min_epu16(pix0_0, pix2_2));
-    __m256i c1 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, _mm256_max_epu16(pix0_1, pix2_1)), _mm256_min_epu16(pix0_1, pix2_1));
-    __m256i c2 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, _mm256_max_epu16(pix0_2, pix2_0)), _mm256_min_epu16(pix0_2, pix2_0));
-    __m256i c3 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, _mm256_max_epu16(pix1_0, pix1_2)), _mm256_min_epu16(pix1_0, pix1_2));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, c0), _mm256_subs_epu16(c0, pix1_1));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, c1), _mm256_subs_epu16(c1, pix1_1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, c2), _mm256_subs_epu16(c2, pix1_1));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, c3), _mm256_subs_epu16(c3, pix1_1));
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
+    __m256i mal0 = _mm256_max_epu16(pix0_0, pix2_2);
+    __m256i mil0 = _mm256_min_epu16(pix0_0, pix2_2);
+    __m256i mal1 = _mm256_max_epu16(pix0_1, pix2_1);
+    __m256i mil1 = _mm256_min_epu16(pix0_1, pix2_1);
+    __m256i mal2 = _mm256_max_epu16(pix0_2, pix2_0);
+    __m256i mil2 = _mm256_min_epu16(pix0_2, pix2_0);
+    __m256i mal3 = _mm256_max_epu16(pix1_0, pix1_2);
+    __m256i mil3 = _mm256_min_epu16(pix1_0, pix1_2);
+    __m256i c0 = simd_clamp_epu16(pix1_1, mil0, mal0);
+    __m256i c1 = simd_clamp_epu16(pix1_1, mil1, mal1);
+    __m256i c2 = simd_clamp_epu16(pix1_1, mil2, mal2);
+    __m256i c3 = simd_clamp_epu16(pix1_1, mil3, mal3);
+    __m256i d0 = simd_abs_diff_epu16(pix1_1, c0);
+    __m256i d1 = simd_abs_diff_epu16(pix1_1, c1);
+    __m256i d2 = simd_abs_diff_epu16(pix1_1, c2);
+    __m256i d3 = simd_abs_diff_epu16(pix1_1, c3);
+    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3));
     __m256i temp = _mm256_blendv_epi8(c0, c2, _mm256_cmpeq_epi16(mind, d2));
     temp = _mm256_blendv_epi8(temp, c1, _mm256_cmpeq_epi16(mind, d1));
     temp = _mm256_blendv_epi8(temp, c3, _mm256_cmpeq_epi16(mind, d3));
@@ -21787,7 +21867,7 @@ static void remove_grain_mode05_16(
 }
 
 static void remove_grain_mode05_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -21800,15 +21880,23 @@ static void remove_grain_mode05_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
-    __m256 c0 = _mm256_max_ps(_mm256_min_ps(pix1_1, _mm256_max_ps(pix0_0, pix2_2)), _mm256_min_ps(pix0_0, pix2_2));
-    __m256 c1 = _mm256_max_ps(_mm256_min_ps(pix1_1, _mm256_max_ps(pix0_1, pix2_1)), _mm256_min_ps(pix0_1, pix2_1));
-    __m256 c2 = _mm256_max_ps(_mm256_min_ps(pix1_1, _mm256_max_ps(pix0_2, pix2_0)), _mm256_min_ps(pix0_2, pix2_0));
-    __m256 c3 = _mm256_max_ps(_mm256_min_ps(pix1_1, _mm256_max_ps(pix1_0, pix1_2)), _mm256_min_ps(pix1_0, pix1_2));
-    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, c0));
-    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, c1));
-    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, c2));
-    __m256 d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, c3));
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
+    __m256 mal0 = _mm256_max_ps(pix0_0, pix2_2);
+    __m256 mil0 = _mm256_min_ps(pix0_0, pix2_2);
+    __m256 mal1 = _mm256_max_ps(pix0_1, pix2_1);
+    __m256 mil1 = _mm256_min_ps(pix0_1, pix2_1);
+    __m256 mal2 = _mm256_max_ps(pix0_2, pix2_0);
+    __m256 mil2 = _mm256_min_ps(pix0_2, pix2_0);
+    __m256 mal3 = _mm256_max_ps(pix1_0, pix1_2);
+    __m256 mil3 = _mm256_min_ps(pix1_0, pix1_2);
+    __m256 c0 = simd_clamp_ps(pix1_1, mil0, mal0);
+    __m256 c1 = simd_clamp_ps(pix1_1, mil1, mal1);
+    __m256 c2 = simd_clamp_ps(pix1_1, mil2, mal2);
+    __m256 c3 = simd_clamp_ps(pix1_1, mil3, mal3);
+    __m256 d0 = simd_abs_diff_ps(pix1_1, c0);
+    __m256 d1 = simd_abs_diff_ps(pix1_1, c1);
+    __m256 d2 = simd_abs_diff_ps(pix1_1, c2);
+    __m256 d3 = simd_abs_diff_ps(pix1_1, c3);
+    __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3));
     __m256 temp = _mm256_blendv_ps(c0, c2, _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c1, _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c3, _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
@@ -21816,7 +21904,7 @@ static void remove_grain_mode05_32(
 }
 
 static void remove_grain_mode06_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -21837,19 +21925,19 @@ static void remove_grain_mode06_8(
     __m256i mil2 = _mm256_min_epu8(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu8(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu8(pix1_0, pix1_2);
-    __m256i c0 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal0), mil0);
-    __m256i c1 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal1), mil1);
-    __m256i c2 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal2), mil2);
-    __m256i c3 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal3), mil3);
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, c0), _mm256_subs_epu8(c0, pix1_1));
+    __m256i c0 = simd_clamp_epu8(pix1_1, mil0, mal0);
+    __m256i c1 = simd_clamp_epu8(pix1_1, mil1, mal1);
+    __m256i c2 = simd_clamp_epu8(pix1_1, mil2, mal2);
+    __m256i c3 = simd_clamp_epu8(pix1_1, mil3, mal3);
+    __m256i d0 = simd_abs_diff_epu8(pix1_1, c0);
+    __m256i d1 = simd_abs_diff_epu8(pix1_1, c1);
+    __m256i d2 = simd_abs_diff_epu8(pix1_1, c2);
+    __m256i d3 = simd_abs_diff_epu8(pix1_1, c3);
     d0 = _mm256_adds_epu8(_mm256_adds_epu8(d0, d0), _mm256_subs_epu8(mal0, mil0));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, c1), _mm256_subs_epu8(c1, pix1_1));
     d1 = _mm256_adds_epu8(_mm256_adds_epu8(d1, d1), _mm256_subs_epu8(mal1, mil1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, c2), _mm256_subs_epu8(c2, pix1_1));
     d2 = _mm256_adds_epu8(_mm256_adds_epu8(d2, d2), _mm256_subs_epu8(mal2, mil2));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, c3), _mm256_subs_epu8(c3, pix1_1));
     d3 = _mm256_adds_epu8(_mm256_adds_epu8(d3, d3), _mm256_subs_epu8(mal3, mil3));
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
+    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3));
     __m256i temp = _mm256_blendv_epi8(c0, c2, _mm256_cmpeq_epi8(mind, d2));
     temp = _mm256_blendv_epi8(temp, c1, _mm256_cmpeq_epi8(mind, d1));
     temp = _mm256_blendv_epi8(temp, c3, _mm256_cmpeq_epi8(mind, d3));
@@ -21857,7 +21945,7 @@ static void remove_grain_mode06_8(
 }
 
 static void remove_grain_mode06_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -21878,19 +21966,19 @@ static void remove_grain_mode06_16(
     __m256i mil2 = _mm256_min_epu16(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu16(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu16(pix1_0, pix1_2);
-    __m256i c0 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal0), mil0);
-    __m256i c1 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal1), mil1);
-    __m256i c2 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal2), mil2);
-    __m256i c3 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal3), mil3);
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, c0), _mm256_subs_epu16(c0, pix1_1));
+    __m256i c0 = simd_clamp_epu16(pix1_1, mil0, mal0);
+    __m256i c1 = simd_clamp_epu16(pix1_1, mil1, mal1);
+    __m256i c2 = simd_clamp_epu16(pix1_1, mil2, mal2);
+    __m256i c3 = simd_clamp_epu16(pix1_1, mil3, mal3);
+    __m256i d0 = simd_abs_diff_epu16(pix1_1, c0);
+    __m256i d1 = simd_abs_diff_epu16(pix1_1, c1);
+    __m256i d2 = simd_abs_diff_epu16(pix1_1, c2);
+    __m256i d3 = simd_abs_diff_epu16(pix1_1, c3);
     d0 = _mm256_adds_epu16(_mm256_adds_epu16(d0, d0), _mm256_subs_epu16(mal0, mil0));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, c1), _mm256_subs_epu16(c1, pix1_1));
     d1 = _mm256_adds_epu16(_mm256_adds_epu16(d1, d1), _mm256_subs_epu16(mal1, mil1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, c2), _mm256_subs_epu16(c2, pix1_1));
     d2 = _mm256_adds_epu16(_mm256_adds_epu16(d2, d2), _mm256_subs_epu16(mal2, mil2));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, c3), _mm256_subs_epu16(c3, pix1_1));
     d3 = _mm256_adds_epu16(_mm256_adds_epu16(d3, d3), _mm256_subs_epu16(mal3, mil3));
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
+    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3));
     __m256i temp = _mm256_blendv_epi8(c0, c2, _mm256_cmpeq_epi16(mind, d2));
     temp = _mm256_blendv_epi8(temp, c1, _mm256_cmpeq_epi16(mind, d1));
     temp = _mm256_blendv_epi8(temp, c3, _mm256_cmpeq_epi16(mind, d3));
@@ -21898,7 +21986,7 @@ static void remove_grain_mode06_16(
 }
 
 static void remove_grain_mode06_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -21919,19 +22007,19 @@ static void remove_grain_mode06_32(
     __m256 mil2 = _mm256_min_ps(pix0_2, pix2_0);
     __m256 mal3 = _mm256_max_ps(pix1_0, pix1_2);
     __m256 mil3 = _mm256_min_ps(pix1_0, pix1_2);
-    __m256 c0 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal0), mil0);
-    __m256 c1 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal1), mil1);
-    __m256 c2 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal2), mil2);
-    __m256 c3 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal3), mil3);
-    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, c0));
+    __m256 c0 = simd_clamp_ps(pix1_1, mil0, mal0);
+    __m256 c1 = simd_clamp_ps(pix1_1, mil1, mal1);
+    __m256 c2 = simd_clamp_ps(pix1_1, mil2, mal2);
+    __m256 c3 = simd_clamp_ps(pix1_1, mil3, mal3);
+    __m256 d0 = simd_abs_diff_ps(pix1_1, c0);
+    __m256 d1 = simd_abs_diff_ps(pix1_1, c1);
+    __m256 d2 = simd_abs_diff_ps(pix1_1, c2);
+    __m256 d3 = simd_abs_diff_ps(pix1_1, c3);
     d0 = _mm256_add_ps(_mm256_add_ps(d0, d0), _mm256_sub_ps(mal0, mil0));
-    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, c1));
     d1 = _mm256_add_ps(_mm256_add_ps(d1, d1), _mm256_sub_ps(mal1, mil1));
-    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, c2));
     d2 = _mm256_add_ps(_mm256_add_ps(d2, d2), _mm256_sub_ps(mal2, mil2));
-    __m256 d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, c3));
     d3 = _mm256_add_ps(_mm256_add_ps(d3, d3), _mm256_sub_ps(mal3, mil3));
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
+    __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3));
     __m256 temp = _mm256_blendv_ps(c0, c2, _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c1, _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c3, _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
@@ -21939,7 +22027,7 @@ static void remove_grain_mode06_32(
 }
 
 static void remove_grain_mode07_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -21960,19 +22048,19 @@ static void remove_grain_mode07_8(
     __m256i mil2 = _mm256_min_epu8(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu8(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu8(pix1_0, pix1_2);
-    __m256i c0 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal0), mil0);
-    __m256i c1 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal1), mil1);
-    __m256i c2 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal2), mil2);
-    __m256i c3 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal3), mil3);
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, c0), _mm256_subs_epu8(c0, pix1_1));
+    __m256i c0 = simd_clamp_epu8(pix1_1, mil0, mal0);
+    __m256i c1 = simd_clamp_epu8(pix1_1, mil1, mal1);
+    __m256i c2 = simd_clamp_epu8(pix1_1, mil2, mal2);
+    __m256i c3 = simd_clamp_epu8(pix1_1, mil3, mal3);
+    __m256i d0 = simd_abs_diff_epu8(pix1_1, c0);
+    __m256i d1 = simd_abs_diff_epu8(pix1_1, c1);
+    __m256i d2 = simd_abs_diff_epu8(pix1_1, c2);
+    __m256i d3 = simd_abs_diff_epu8(pix1_1, c3);
     d0 = _mm256_adds_epu8(d0, _mm256_subs_epu8(mal0, mil0));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, c1), _mm256_subs_epu8(c1, pix1_1));
     d1 = _mm256_adds_epu8(d1, _mm256_subs_epu8(mal1, mil1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, c2), _mm256_subs_epu8(c2, pix1_1));
     d2 = _mm256_adds_epu8(d2, _mm256_subs_epu8(mal2, mil2));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, c3), _mm256_subs_epu8(c3, pix1_1));
     d3 = _mm256_adds_epu8(d3, _mm256_subs_epu8(mal3, mil3));
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
+    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3));
     __m256i temp = _mm256_blendv_epi8(c0, c2, _mm256_cmpeq_epi8(mind, d2));
     temp = _mm256_blendv_epi8(temp, c1, _mm256_cmpeq_epi8(mind, d1));
     temp = _mm256_blendv_epi8(temp, c3, _mm256_cmpeq_epi8(mind, d3));
@@ -21980,7 +22068,7 @@ static void remove_grain_mode07_8(
 }
 
 static void remove_grain_mode07_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -22001,19 +22089,19 @@ static void remove_grain_mode07_16(
     __m256i mil2 = _mm256_min_epu16(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu16(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu16(pix1_0, pix1_2);
-    __m256i c0 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal0), mil0);
-    __m256i c1 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal1), mil1);
-    __m256i c2 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal2), mil2);
-    __m256i c3 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal3), mil3);
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, c0), _mm256_subs_epu16(c0, pix1_1));
+    __m256i c0 = simd_clamp_epu16(pix1_1, mil0, mal0);
+    __m256i c1 = simd_clamp_epu16(pix1_1, mil1, mal1);
+    __m256i c2 = simd_clamp_epu16(pix1_1, mil2, mal2);
+    __m256i c3 = simd_clamp_epu16(pix1_1, mil3, mal3);
+    __m256i d0 = simd_abs_diff_epu16(pix1_1, c0);
+    __m256i d1 = simd_abs_diff_epu16(pix1_1, c1);
+    __m256i d2 = simd_abs_diff_epu16(pix1_1, c2);
+    __m256i d3 = simd_abs_diff_epu16(pix1_1, c3);
     d0 = _mm256_adds_epu16(d0, _mm256_subs_epu16(mal0, mil0));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, c1), _mm256_subs_epu16(c1, pix1_1));
     d1 = _mm256_adds_epu16(d1, _mm256_subs_epu16(mal1, mil1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, c2), _mm256_subs_epu16(c2, pix1_1));
     d2 = _mm256_adds_epu16(d2, _mm256_subs_epu16(mal2, mil2));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, c3), _mm256_subs_epu16(c3, pix1_1));
     d3 = _mm256_adds_epu16(d3, _mm256_subs_epu16(mal3, mil3));
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
+    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3));
     __m256i temp = _mm256_blendv_epi8(c0, c2, _mm256_cmpeq_epi16(mind, d2));
     temp = _mm256_blendv_epi8(temp, c1, _mm256_cmpeq_epi16(mind, d1));
     temp = _mm256_blendv_epi8(temp, c3, _mm256_cmpeq_epi16(mind, d3));
@@ -22021,7 +22109,7 @@ static void remove_grain_mode07_16(
 }
 
 static void remove_grain_mode07_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -22042,19 +22130,19 @@ static void remove_grain_mode07_32(
     __m256 mil2 = _mm256_min_ps(pix0_2, pix2_0);
     __m256 mal3 = _mm256_max_ps(pix1_0, pix1_2);
     __m256 mil3 = _mm256_min_ps(pix1_0, pix1_2);
-    __m256 c0 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal0), mil0);
-    __m256 c1 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal1), mil1);
-    __m256 c2 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal2), mil2);
-    __m256 c3 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal3), mil3);
-    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, c0));
+    __m256 c0 = simd_clamp_ps(pix1_1, mil0, mal0);
+    __m256 c1 = simd_clamp_ps(pix1_1, mil1, mal1);
+    __m256 c2 = simd_clamp_ps(pix1_1, mil2, mal2);
+    __m256 c3 = simd_clamp_ps(pix1_1, mil3, mal3);
+    __m256 d0 = simd_abs_diff_ps(pix1_1, c0);
+    __m256 d1 = simd_abs_diff_ps(pix1_1, c1);
+    __m256 d2 = simd_abs_diff_ps(pix1_1, c2);
+    __m256 d3 = simd_abs_diff_ps(pix1_1, c3);
     d0 = _mm256_add_ps(d0, _mm256_sub_ps(mal0, mil0));
-    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, c1));
     d1 = _mm256_add_ps(d1, _mm256_sub_ps(mal1, mil1));
-    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, c2));
     d2 = _mm256_add_ps(d2, _mm256_sub_ps(mal2, mil2));
-    __m256 d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, c3));
     d3 = _mm256_add_ps(d3, _mm256_sub_ps(mal3, mil3));
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
+    __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3));
     __m256 temp = _mm256_blendv_ps(c0, c2, _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c1, _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c3, _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
@@ -22062,7 +22150,7 @@ static void remove_grain_mode07_32(
 }
 
 static void remove_grain_mode08_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -22083,19 +22171,19 @@ static void remove_grain_mode08_8(
     __m256i mil2 = _mm256_min_epu8(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu8(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu8(pix1_0, pix1_2);
-    __m256i c0 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal0), mil0);
-    __m256i c1 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal1), mil1);
-    __m256i c2 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal2), mil2);
-    __m256i c3 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal3), mil3);
+    __m256i c0 = simd_clamp_epu8(pix1_1, mil0, mal0);
+    __m256i c1 = simd_clamp_epu8(pix1_1, mil1, mal1);
+    __m256i c2 = simd_clamp_epu8(pix1_1, mil2, mal2);
+    __m256i c3 = simd_clamp_epu8(pix1_1, mil3, mal3);
     __m256i d0 = _mm256_subs_epu8(mal0, mil0);
-    d0 = _mm256_adds_epu8(_mm256_or_si256(_mm256_subs_epu8(pix1_1, c0), _mm256_subs_epu8(c0, pix1_1)), _mm256_adds_epu8(d0, d0));
     __m256i d1 = _mm256_subs_epu8(mal1, mil1);
-    d1 = _mm256_adds_epu8(_mm256_or_si256(_mm256_subs_epu8(pix1_1, c1), _mm256_subs_epu8(c1, pix1_1)), _mm256_adds_epu8(d1, d1));
     __m256i d2 = _mm256_subs_epu8(mal2, mil2);
-    d2 = _mm256_adds_epu8(_mm256_or_si256(_mm256_subs_epu8(pix1_1, c2), _mm256_subs_epu8(c2, pix1_1)), _mm256_adds_epu8(d2, d2));
     __m256i d3 = _mm256_subs_epu8(mal3, mil3);
-    d3 = _mm256_adds_epu8(_mm256_or_si256(_mm256_subs_epu8(pix1_1, c3), _mm256_subs_epu8(c3, pix1_1)), _mm256_adds_epu8(d3, d3));
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
+    d0 = _mm256_adds_epu8(simd_abs_diff_epu8(pix1_1, c0), _mm256_adds_epu8(d0, d0));
+    d1 = _mm256_adds_epu8(simd_abs_diff_epu8(pix1_1, c1), _mm256_adds_epu8(d1, d1));
+    d2 = _mm256_adds_epu8(simd_abs_diff_epu8(pix1_1, c2), _mm256_adds_epu8(d2, d2));
+    d3 = _mm256_adds_epu8(simd_abs_diff_epu8(pix1_1, c3), _mm256_adds_epu8(d3, d3));
+    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3));
     __m256i temp = _mm256_blendv_epi8(c0, c2, _mm256_cmpeq_epi8(mind, d2));
     temp = _mm256_blendv_epi8(temp, c1, _mm256_cmpeq_epi8(mind, d1));
     temp = _mm256_blendv_epi8(temp, c3, _mm256_cmpeq_epi8(mind, d3));
@@ -22103,7 +22191,7 @@ static void remove_grain_mode08_8(
 }
 
 static void remove_grain_mode08_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -22124,19 +22212,19 @@ static void remove_grain_mode08_16(
     __m256i mil2 = _mm256_min_epu16(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu16(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu16(pix1_0, pix1_2);
-    __m256i c0 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal0), mil0);
-    __m256i c1 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal1), mil1);
-    __m256i c2 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal2), mil2);
-    __m256i c3 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal3), mil3);
+    __m256i c0 = simd_clamp_epu16(pix1_1, mil0, mal0);
+    __m256i c1 = simd_clamp_epu16(pix1_1, mil1, mal1);
+    __m256i c2 = simd_clamp_epu16(pix1_1, mil2, mal2);
+    __m256i c3 = simd_clamp_epu16(pix1_1, mil3, mal3);
     __m256i d0 = _mm256_subs_epu16(mal0, mil0);
-    d0 = _mm256_adds_epu16(_mm256_or_si256(_mm256_subs_epu16(pix1_1, c0), _mm256_subs_epu16(c0, pix1_1)), _mm256_adds_epu16(d0, d0));
     __m256i d1 = _mm256_subs_epu16(mal1, mil1);
-    d1 = _mm256_adds_epu16(_mm256_or_si256(_mm256_subs_epu16(pix1_1, c1), _mm256_subs_epu16(c1, pix1_1)), _mm256_adds_epu16(d1, d1));
     __m256i d2 = _mm256_subs_epu16(mal2, mil2);
-    d2 = _mm256_adds_epu16(_mm256_or_si256(_mm256_subs_epu16(pix1_1, c2), _mm256_subs_epu16(c2, pix1_1)), _mm256_adds_epu16(d2, d2));
     __m256i d3 = _mm256_subs_epu16(mal3, mil3);
-    d3 = _mm256_adds_epu16(_mm256_or_si256(_mm256_subs_epu16(pix1_1, c3), _mm256_subs_epu16(c3, pix1_1)), _mm256_adds_epu16(d3, d3));
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
+    d0 = _mm256_adds_epu16(simd_abs_diff_epu16(pix1_1, c0), _mm256_adds_epu16(d0, d0));
+    d1 = _mm256_adds_epu16(simd_abs_diff_epu16(pix1_1, c1), _mm256_adds_epu16(d1, d1));
+    d2 = _mm256_adds_epu16(simd_abs_diff_epu16(pix1_1, c2), _mm256_adds_epu16(d2, d2));
+    d3 = _mm256_adds_epu16(simd_abs_diff_epu16(pix1_1, c3), _mm256_adds_epu16(d3, d3));
+    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3));
     __m256i temp = _mm256_blendv_epi8(c0, c2, _mm256_cmpeq_epi16(mind, d2));
     temp = _mm256_blendv_epi8(temp, c1, _mm256_cmpeq_epi16(mind, d1));
     temp = _mm256_blendv_epi8(temp, c3, _mm256_cmpeq_epi16(mind, d3));
@@ -22144,7 +22232,7 @@ static void remove_grain_mode08_16(
 }
 
 static void remove_grain_mode08_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -22165,19 +22253,19 @@ static void remove_grain_mode08_32(
     __m256 mil2 = _mm256_min_ps(pix0_2, pix2_0);
     __m256 mal3 = _mm256_max_ps(pix1_0, pix1_2);
     __m256 mil3 = _mm256_min_ps(pix1_0, pix1_2);
-    __m256 c0 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal0), mil0);
-    __m256 c1 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal1), mil1);
-    __m256 c2 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal2), mil2);
-    __m256 c3 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal3), mil3);
+    __m256 c0 = simd_clamp_ps(pix1_1, mil0, mal0);
+    __m256 c1 = simd_clamp_ps(pix1_1, mil1, mal1);
+    __m256 c2 = simd_clamp_ps(pix1_1, mil2, mal2);
+    __m256 c3 = simd_clamp_ps(pix1_1, mil3, mal3);
     __m256 d0 = _mm256_sub_ps(mal0, mil0);
-    d0 = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(pix1_1, c0)), _mm256_add_ps(d0, d0));
     __m256 d1 = _mm256_sub_ps(mal1, mil1);
-    d1 = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(pix1_1, c1)), _mm256_add_ps(d1, d1));
     __m256 d2 = _mm256_sub_ps(mal2, mil2);
-    d2 = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(pix1_1, c2)), _mm256_add_ps(d2, d2));
     __m256 d3 = _mm256_sub_ps(mal3, mil3);
-    d3 = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(pix1_1, c3)), _mm256_add_ps(d3, d3));
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
+    d0 = _mm256_add_ps(simd_abs_diff_ps(pix1_1, c0), _mm256_add_ps(d0, d0));
+    d1 = _mm256_add_ps(simd_abs_diff_ps(pix1_1, c1), _mm256_add_ps(d1, d1));
+    d2 = _mm256_add_ps(simd_abs_diff_ps(pix1_1, c2), _mm256_add_ps(d2, d2));
+    d3 = _mm256_add_ps(simd_abs_diff_ps(pix1_1, c3), _mm256_add_ps(d3, d3));
+    __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3));
     __m256 temp = _mm256_blendv_ps(c0, c2, _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c1, _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c3, _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
@@ -22185,7 +22273,7 @@ static void remove_grain_mode08_32(
 }
 
 static void remove_grain_mode09_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -22210,16 +22298,16 @@ static void remove_grain_mode09_8(
     __m256i d1 = _mm256_subs_epu8(mal1, mil1);
     __m256i d2 = _mm256_subs_epu8(mal2, mil2);
     __m256i d3 = _mm256_subs_epu8(mal3, mil3);
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
-    __m256i temp = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal0), mil0);
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal2), mil2), _mm256_cmpeq_epi8(mind, d2));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal1), mil1), _mm256_cmpeq_epi8(mind, d1));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal3), mil3), _mm256_cmpeq_epi8(mind, d3));
+    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3));
+    __m256i temp = simd_clamp_epu8(pix1_1, mil0, mal0);
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(pix1_1, mil2, mal2), _mm256_cmpeq_epi8(mind, d2));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(pix1_1, mil1, mal1), _mm256_cmpeq_epi8(mind, d1));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(pix1_1, mil3, mal3), _mm256_cmpeq_epi8(mind, d3));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
 static void remove_grain_mode09_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -22244,16 +22332,16 @@ static void remove_grain_mode09_16(
     __m256i d1 = _mm256_subs_epu16(mal1, mil1);
     __m256i d2 = _mm256_subs_epu16(mal2, mil2);
     __m256i d3 = _mm256_subs_epu16(mal3, mil3);
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
-    __m256i temp = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal0), mil0);
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal2), mil2), _mm256_cmpeq_epi16(mind, d2));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal1), mil1), _mm256_cmpeq_epi16(mind, d1));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal3), mil3), _mm256_cmpeq_epi16(mind, d3));
+    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3));
+    __m256i temp = simd_clamp_epu16(pix1_1, mil0, mal0);
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(pix1_1, mil2, mal2), _mm256_cmpeq_epi16(mind, d2));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(pix1_1, mil1, mal1), _mm256_cmpeq_epi16(mind, d1));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(pix1_1, mil3, mal3), _mm256_cmpeq_epi16(mind, d3));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
 static void remove_grain_mode09_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -22278,16 +22366,16 @@ static void remove_grain_mode09_32(
     __m256 d1 = _mm256_sub_ps(mal1, mil1);
     __m256 d2 = _mm256_sub_ps(mal2, mil2);
     __m256 d3 = _mm256_sub_ps(mal3, mil3);
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
-    __m256 temp = _mm256_max_ps(_mm256_min_ps(pix1_1, mal0), mil0);
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(pix1_1, mal2), mil2), _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(pix1_1, mal1), mil1), _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(pix1_1, mal3), mil3), _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
+    __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3));
+    __m256 temp = simd_clamp_ps(pix1_1, mil0, mal0);
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(pix1_1, mil2, mal2), _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(pix1_1, mil1, mal1), _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(pix1_1, mil3, mal3), _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
     _mm256_storeu_ps(ptrd + x, temp);
 }
 
 static void remove_grain_mode10_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -22300,16 +22388,18 @@ static void remove_grain_mode10_8(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix0_0), _mm256_subs_epu8(pix0_0, pix1_1));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix0_1), _mm256_subs_epu8(pix0_1, pix1_1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix0_2), _mm256_subs_epu8(pix0_2, pix1_1));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix1_0), _mm256_subs_epu8(pix1_0, pix1_1));
-    __m256i d4 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix1_2), _mm256_subs_epu8(pix1_2, pix1_1));
-    __m256i d5 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix2_0), _mm256_subs_epu8(pix2_0, pix1_1));
-    __m256i d6 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix2_1), _mm256_subs_epu8(pix2_1, pix1_1));
-    __m256i d7 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix2_2), _mm256_subs_epu8(pix2_2, pix1_1));
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
-    mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mind, d4), d5), d6), d7);
+    __m256i d0 = simd_abs_diff_epu8(pix1_1, pix0_0);
+    __m256i d1 = simd_abs_diff_epu8(pix1_1, pix0_1);
+    __m256i d2 = simd_abs_diff_epu8(pix1_1, pix0_2);
+    __m256i d3 = simd_abs_diff_epu8(pix1_1, pix1_0);
+    __m256i d4 = simd_abs_diff_epu8(pix1_1, pix1_2);
+    __m256i d5 = simd_abs_diff_epu8(pix1_1, pix2_0);
+    __m256i d6 = simd_abs_diff_epu8(pix1_1, pix2_1);
+    __m256i d7 = simd_abs_diff_epu8(pix1_1, pix2_2);
+    __m256i mind = _mm256_min_epu8(
+        _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3)),
+        _mm256_min_epu8(_mm256_min_epu8(d4, d5), _mm256_min_epu8(d6, d7))
+    );
     __m256i temp = _mm256_blendv_epi8(pix1_0, pix1_2, _mm256_cmpeq_epi8(mind, d4));
     temp = _mm256_blendv_epi8(temp, pix0_0, _mm256_cmpeq_epi8(mind, d0));
     temp = _mm256_blendv_epi8(temp, pix0_2, _mm256_cmpeq_epi8(mind, d2));
@@ -22321,7 +22411,7 @@ static void remove_grain_mode10_8(
 }
 
 static void remove_grain_mode10_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -22334,16 +22424,18 @@ static void remove_grain_mode10_16(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix0_0), _mm256_subs_epu16(pix0_0, pix1_1));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix0_1), _mm256_subs_epu16(pix0_1, pix1_1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix0_2), _mm256_subs_epu16(pix0_2, pix1_1));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix1_0), _mm256_subs_epu16(pix1_0, pix1_1));
-    __m256i d4 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix1_2), _mm256_subs_epu16(pix1_2, pix1_1));
-    __m256i d5 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix2_0), _mm256_subs_epu16(pix2_0, pix1_1));
-    __m256i d6 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix2_1), _mm256_subs_epu16(pix2_1, pix1_1));
-    __m256i d7 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix2_2), _mm256_subs_epu16(pix2_2, pix1_1));
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
-    mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mind, d4), d5), d6), d7);
+    __m256i d0 = simd_abs_diff_epu16(pix1_1, pix0_0);
+    __m256i d1 = simd_abs_diff_epu16(pix1_1, pix0_1);
+    __m256i d2 = simd_abs_diff_epu16(pix1_1, pix0_2);
+    __m256i d3 = simd_abs_diff_epu16(pix1_1, pix1_0);
+    __m256i d4 = simd_abs_diff_epu16(pix1_1, pix1_2);
+    __m256i d5 = simd_abs_diff_epu16(pix1_1, pix2_0);
+    __m256i d6 = simd_abs_diff_epu16(pix1_1, pix2_1);
+    __m256i d7 = simd_abs_diff_epu16(pix1_1, pix2_2);
+    __m256i mind = _mm256_min_epu16(
+        _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3)),
+        _mm256_min_epu16(_mm256_min_epu16(d4, d5), _mm256_min_epu16(d6, d7))
+    );
     __m256i temp = _mm256_blendv_epi8(pix1_0, pix1_2, _mm256_cmpeq_epi16(mind, d4));
     temp = _mm256_blendv_epi8(temp, pix0_0, _mm256_cmpeq_epi16(mind, d0));
     temp = _mm256_blendv_epi8(temp, pix0_2, _mm256_cmpeq_epi16(mind, d2));
@@ -22355,7 +22447,7 @@ static void remove_grain_mode10_16(
 }
 
 static void remove_grain_mode10_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -22368,16 +22460,18 @@ static void remove_grain_mode10_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
-    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_0));
-    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_1));
-    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_2));
-    __m256 d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_0));
-    __m256 d4 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_2));
-    __m256 d5 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_0));
-    __m256 d6 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_1));
-    __m256 d7 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_2));
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
-    mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mind, d4), d5), d6), d7);
+    __m256 d0 = simd_abs_diff_ps(pix1_1, pix0_0);
+    __m256 d1 = simd_abs_diff_ps(pix1_1, pix0_1);
+    __m256 d2 = simd_abs_diff_ps(pix1_1, pix0_2);
+    __m256 d3 = simd_abs_diff_ps(pix1_1, pix1_0);
+    __m256 d4 = simd_abs_diff_ps(pix1_1, pix1_2);
+    __m256 d5 = simd_abs_diff_ps(pix1_1, pix2_0);
+    __m256 d6 = simd_abs_diff_ps(pix1_1, pix2_1);
+    __m256 d7 = simd_abs_diff_ps(pix1_1, pix2_2);
+    __m256 mind = _mm256_min_ps(
+        _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3)),
+        _mm256_min_ps(_mm256_min_ps(d4, d5), _mm256_min_ps(d6, d7))
+    );
     __m256 temp = _mm256_blendv_ps(pix1_0, pix1_2, _mm256_cmp_ps(mind, d4, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, pix0_0, _mm256_cmp_ps(mind, d0, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, pix0_2, _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
@@ -22389,7 +22483,7 @@ static void remove_grain_mode10_32(
 }
 
 static void remove_grain_mode11_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -22430,7 +22524,7 @@ static void remove_grain_mode11_8(
 }
 
 static void remove_grain_mode11_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -22471,7 +22565,7 @@ static void remove_grain_mode11_16(
 }
 
 static void remove_grain_mode11_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -22484,14 +22578,14 @@ static void remove_grain_mode11_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
-    __m256 temp = _mm256_add_ps(_mm256_add_ps(pix0_1, pix1_0), _mm256_add_ps(pix1_2, pix2_1));
+    __m256 temp = _mm256_add_ps(_mm256_add_ps(pix0_1, pix2_1), _mm256_add_ps(pix1_0, pix1_2));
     temp = _mm256_add_ps(_mm256_mul_ps(temp, _mm256_set1_ps(2.0F)), _mm256_mul_ps(pix1_1, _mm256_set1_ps(4.0F)));
-    temp = _mm256_add_ps(temp, _mm256_add_ps(_mm256_add_ps(pix0_0, pix0_2), _mm256_add_ps(pix2_0, pix2_2)));
+    temp = _mm256_add_ps(temp, _mm256_add_ps(_mm256_add_ps(pix0_0, pix2_2), _mm256_add_ps(pix0_2, pix2_0)));
     _mm256_storeu_ps(ptrd + x, _mm256_div_ps(temp, _mm256_set1_ps(16.0F)));
 }
 
 static void remove_grain_mode12_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -22512,7 +22606,7 @@ static void remove_grain_mode12_8(
 }
 
 static void remove_grain_mode12_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -22532,8 +22626,28 @@ static void remove_grain_mode12_16(
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
+static void remove_grain_mode12_32(
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
+) noexcept {
+    const float* ptrs = (const float*)srcp;
+    float* ptrd = (float*)dstp;
+    __m256 pix0_0 = _mm256_loadu_ps(ptrs - stride + x - 1);
+    __m256 pix0_1 = _mm256_loadu_ps(ptrs - stride + x);
+    __m256 pix0_2 = _mm256_loadu_ps(ptrs - stride + x + 1);
+    __m256 pix1_0 = _mm256_loadu_ps(ptrs + x - 1);
+    __m256 pix1_1 = _mm256_loadu_ps(ptrs + x);
+    __m256 pix1_2 = _mm256_loadu_ps(ptrs + x + 1);
+    __m256 pix2_0 = _mm256_loadu_ps(ptrs + stride + x - 1);
+    __m256 pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
+    __m256 pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
+    __m256i temp = simd_avg_ps(pix0_1, simd_avg_ps(pix0_0, pix0_2));
+    temp = simd_avg_ps(temp, simd_avg_ps(pix2_1, simd_avg_ps(pix2_0, pix2_2)));
+    temp = simd_avg_ps(temp, simd_avg_ps(pix1_1, simd_avg_ps(pix1_0, pix1_2)));
+    _mm256_storeu_ps(ptrd + x, temp);
+}
+
 static void remove_grain_mode13_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -22543,9 +22657,9 @@ static void remove_grain_mode13_8(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu8(pix0_0, pix2_2), _mm256_subs_epu8(pix2_2, pix0_0));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu8(pix0_1, pix2_1), _mm256_subs_epu8(pix2_1, pix0_1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu8(pix0_2, pix2_0), _mm256_subs_epu8(pix2_0, pix0_2));
+    __m256i d0 = simd_abs_diff_epu8(pix0_0, pix2_2);
+    __m256i d1 = simd_abs_diff_epu8(pix0_1, pix2_1);
+    __m256i d2 = simd_abs_diff_epu8(pix0_2, pix2_0);
     __m256i mind = _mm256_min_epu8(_mm256_min_epu8(d0, d1), d2);
     __m256i temp = _mm256_avg_epu8(pix0_0, pix2_2);
     temp = _mm256_blendv_epi8(temp, _mm256_avg_epu8(pix0_2, pix2_0), _mm256_cmpeq_epi8(mind, d2));
@@ -22554,7 +22668,7 @@ static void remove_grain_mode13_8(
 }
 
 static void remove_grain_mode13_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -22564,9 +22678,9 @@ static void remove_grain_mode13_16(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu16(pix0_0, pix2_2), _mm256_subs_epu16(pix2_2, pix0_0));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu16(pix0_1, pix2_1), _mm256_subs_epu16(pix2_1, pix0_1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu16(pix0_2, pix2_0), _mm256_subs_epu16(pix2_0, pix0_2));
+    __m256i d0 = simd_abs_diff_epu16(pix0_0, pix2_2);
+    __m256i d1 = simd_abs_diff_epu16(pix0_1, pix2_1);
+    __m256i d2 = simd_abs_diff_epu16(pix0_2, pix2_0);
     __m256i mind = _mm256_min_epu16(_mm256_min_epu16(d0, d1), d2);
     __m256i temp = _mm256_avg_epu16(pix0_0, pix2_2);
     temp = _mm256_blendv_epi8(temp, _mm256_avg_epu16(pix0_2, pix2_0), _mm256_cmpeq_epi16(mind, d2));
@@ -22575,7 +22689,7 @@ static void remove_grain_mode13_16(
 }
 
 static void remove_grain_mode13_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -22585,9 +22699,9 @@ static void remove_grain_mode13_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
-    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix0_0, pix2_2));
-    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix0_1, pix2_1));
-    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix0_2, pix2_0));
+    __m256 d0 = simd_abs_diff_ps(pix0_0, pix2_2);
+    __m256 d1 = simd_abs_diff_ps(pix0_1, pix2_1);
+    __m256 d2 = simd_abs_diff_ps(pix0_2, pix2_0);
     __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), d2);
     __m256 temp = simd_avg_ps(pix0_0, pix2_2);
     temp = _mm256_blendv_ps(temp, simd_avg_ps(pix0_2, pix2_0), _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
@@ -22596,7 +22710,7 @@ static void remove_grain_mode13_32(
 }
 
 static void remove_grain_mode15_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -22619,14 +22733,14 @@ static void remove_grain_mode15_8(
     __m256i mind = _mm256_min_epu8(_mm256_min_epu8(d0, d1), d2);
     __m256i avg = _mm256_subs_epu8(_mm256_avg_epu8(_mm256_avg_epu8(pix2_0, pix2_1), _mm256_avg_epu8(pix2_1, pix2_2)), vrnd);
     avg = _mm256_avg_epu8(avg, _mm256_avg_epu8(_mm256_avg_epu8(pix0_0, pix0_1), _mm256_avg_epu8(pix0_1, pix0_2)));
-    __m256i temp = _mm256_max_epu8(_mm256_min_epu8(avg, mal0), mil0);
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(avg, mal2), mil2), _mm256_cmpeq_epi8(mind, d2));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(avg, mal1), mil1), _mm256_cmpeq_epi8(mind, d1));
+    __m256i temp = simd_clamp_epu8(avg, mil0, mal0);
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(avg, mil2, mal2), _mm256_cmpeq_epi8(mind, d2));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(avg, mil1, mal1), _mm256_cmpeq_epi8(mind, d1));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
 static void remove_grain_mode15_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -22649,14 +22763,14 @@ static void remove_grain_mode15_16(
     __m256i mind = _mm256_min_epu16(_mm256_min_epu16(d0, d1), d2);
     __m256i avg = _mm256_subs_epu16(_mm256_avg_epu16(_mm256_avg_epu16(pix2_0, pix2_1), _mm256_avg_epu16(pix2_1, pix2_2)), vrnd);
     avg = _mm256_avg_epu16(avg, _mm256_avg_epu16(_mm256_avg_epu16(pix0_0, pix0_1), _mm256_avg_epu16(pix0_1, pix0_2)));
-    __m256i temp = _mm256_max_epu16(_mm256_min_epu16(avg, mal0), mil0);
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(avg, mal2), mil2), _mm256_cmpeq_epi16(mind, d2));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(avg, mal1), mil1), _mm256_cmpeq_epi16(mind, d1));
+    __m256i temp = simd_clamp_epu16(avg, mil0, mal0);
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(avg, mil2, mal2), _mm256_cmpeq_epi16(mind, d2));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(avg, mil1, mal1), _mm256_cmpeq_epi16(mind, d1));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
 static void remove_grain_mode15_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -22676,17 +22790,16 @@ static void remove_grain_mode15_32(
     __m256 d1 = _mm256_sub_ps(mal1, mil1);
     __m256 d2 = _mm256_sub_ps(mal2, mil2);
     __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), d2);
-    __m256 avg = _mm256_add_ps(_mm256_add_ps(pix0_0, pix0_2), _mm256_add_ps(pix2_0, pix2_2));
-    avg = _mm256_add_ps(avg, _mm256_mul_ps(_mm256_add_ps(pix0_1, pix2_1), _mm256_set1_ps(2.0F)));
-    avg = _mm256_div_ps(avg, _mm256_set1_ps(8.0F));
-    __m256 temp = _mm256_max_ps(_mm256_min_ps(avg, mal0), mil0);
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(avg, mal2), mil2), _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(avg, mal1), mil1), _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
+    __m256 avg = simd_avg_ps(simd_avg_ps(pix2_0, pix2_1), simd_avg_ps(pix2_1, pix2_2));
+    avg = simd_avg_ps(avg, simd_avg_ps(simd_avg_ps(pix0_0, pix0_1), simd_avg_ps(pix0_1, pix0_2)));
+    __m256 temp = simd_clamp_ps(avg, mil0, mal0);
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(avg, mil2, mal2), _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(avg, mil1, mal1), _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
     _mm256_storeu_ps(ptrd + x, temp);
 }
 
 static void remove_grain_mode17_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -22707,14 +22820,14 @@ static void remove_grain_mode17_8(
     __m256i mil2 = _mm256_min_epu8(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu8(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu8(pix1_0, pix1_2);
-    __m256i upper = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3);
-    __m256i lower = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3);
-    __m256i temp = _mm256_max_epu8(_mm256_min_epu8(pix1_1, _mm256_max_epu8(upper, lower)), _mm256_min_epu8(upper, lower));
+    __m256i upper = _mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3));
+    __m256i lower = _mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3));
+    __m256i temp = simd_clamp_epu8(pix1_1, _mm256_min_epu8(upper, lower), _mm256_max_epu8(upper, lower));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
 static void remove_grain_mode17_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -22735,14 +22848,14 @@ static void remove_grain_mode17_16(
     __m256i mil2 = _mm256_min_epu16(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu16(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu16(pix1_0, pix1_2);
-    __m256i upper = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3);
-    __m256i lower = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3);
-    __m256i temp = _mm256_max_epu16(_mm256_min_epu16(pix1_1, _mm256_max_epu16(upper, lower)), _mm256_min_epu16(upper, lower));
+    __m256i upper = _mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3));
+    __m256i lower = _mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3));
+    __m256i temp = simd_clamp_epu16(pix1_1, _mm256_min_epu16(upper, lower), _mm256_max_epu16(upper, lower));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
 static void remove_grain_mode17_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -22763,14 +22876,14 @@ static void remove_grain_mode17_32(
     __m256 mil2 = _mm256_min_ps(pix0_2, pix2_0);
     __m256 mal3 = _mm256_max_ps(pix1_0, pix1_2);
     __m256 mil3 = _mm256_min_ps(pix1_0, pix1_2);
-    __m256 upper = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3);
-    __m256 lower = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3);
-    __m256 temp = _mm256_max_ps(_mm256_min_ps(pix1_1, _mm256_max_ps(upper, lower)), _mm256_min_ps(upper, lower));
+    __m256 upper = _mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3));
+    __m256 lower = _mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3));
+    __m256 temp = simd_clamp_ps(pix1_1, _mm256_min_ps(upper, lower), _mm256_max_ps(upper, lower));
     _mm256_storeu_ps(ptrd + x, temp);
 }
 
 static void remove_grain_mode18_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -22791,24 +22904,20 @@ static void remove_grain_mode18_8(
     __m256i mil2 = _mm256_min_epu8(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu8(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu8(pix1_0, pix1_2);
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix0_0), _mm256_subs_epu8(pix0_0, pix1_1));
-    d0 = _mm256_max_epu8(d0, _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix2_2), _mm256_subs_epu8(pix2_2, pix1_1)));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix0_1), _mm256_subs_epu8(pix0_1, pix1_1));
-    d1 = _mm256_max_epu8(d1, _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix2_1), _mm256_subs_epu8(pix2_1, pix1_1)));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix0_2), _mm256_subs_epu8(pix0_2, pix1_1));
-    d2 = _mm256_max_epu8(d2, _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix2_0), _mm256_subs_epu8(pix2_0, pix1_1)));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix1_0), _mm256_subs_epu8(pix1_0, pix1_1));
-    d3 = _mm256_max_epu8(d3, _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix1_2), _mm256_subs_epu8(pix1_2, pix1_1)));
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
-    __m256i temp = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal0), mil0);
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal2), mil2), _mm256_cmpeq_epi8(mind, d2));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal1), mil1), _mm256_cmpeq_epi8(mind, d1));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal3), mil3), _mm256_cmpeq_epi8(mind, d3));
+    __m256i d0 = _mm256_max_epu8(simd_abs_diff_epu8(pix1_1, pix0_0), simd_abs_diff_epu8(pix1_1, pix2_2));
+    __m256i d1 = _mm256_max_epu8(simd_abs_diff_epu8(pix1_1, pix0_1), simd_abs_diff_epu8(pix1_1, pix2_1));
+    __m256i d2 = _mm256_max_epu8(simd_abs_diff_epu8(pix1_1, pix0_2), simd_abs_diff_epu8(pix1_1, pix2_0));
+    __m256i d3 = _mm256_max_epu8(simd_abs_diff_epu8(pix1_1, pix1_0), simd_abs_diff_epu8(pix1_1, pix1_2));
+    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3));
+    __m256i temp = simd_clamp_epu8(pix1_1, mil0, mal0);
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(pix1_1, mil2, mal2), _mm256_cmpeq_epi8(mind, d2));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(pix1_1, mil1, mal1), _mm256_cmpeq_epi8(mind, d1));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(pix1_1, mil3, mal3), _mm256_cmpeq_epi8(mind, d3));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
 static void remove_grain_mode18_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -22829,24 +22938,20 @@ static void remove_grain_mode18_16(
     __m256i mil2 = _mm256_min_epu16(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu16(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu16(pix1_0, pix1_2);
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix0_0), _mm256_subs_epu16(pix0_0, pix1_1));
-    d0 = _mm256_max_epu16(d0, _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix2_2), _mm256_subs_epu16(pix2_2, pix1_1)));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix0_1), _mm256_subs_epu16(pix0_1, pix1_1));
-    d1 = _mm256_max_epu16(d1, _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix2_1), _mm256_subs_epu16(pix2_1, pix1_1)));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix0_2), _mm256_subs_epu16(pix0_2, pix1_1));
-    d2 = _mm256_max_epu16(d2, _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix2_0), _mm256_subs_epu16(pix2_0, pix1_1)));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix1_0), _mm256_subs_epu16(pix1_0, pix1_1));
-    d3 = _mm256_max_epu16(d3, _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix1_2), _mm256_subs_epu16(pix1_2, pix1_1)));
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
-    __m256i temp = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal0), mil0);
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal2), mil2), _mm256_cmpeq_epi16(mind, d2));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal1), mil1), _mm256_cmpeq_epi16(mind, d1));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal3), mil3), _mm256_cmpeq_epi16(mind, d3));
+    __m256i d0 = _mm256_max_epu16(simd_abs_diff_epu16(pix1_1, pix0_0), simd_abs_diff_epu16(pix1_1, pix2_2));
+    __m256i d1 = _mm256_max_epu16(simd_abs_diff_epu16(pix1_1, pix0_1), simd_abs_diff_epu16(pix1_1, pix2_1));
+    __m256i d2 = _mm256_max_epu16(simd_abs_diff_epu16(pix1_1, pix0_2), simd_abs_diff_epu16(pix1_1, pix2_0));
+    __m256i d3 = _mm256_max_epu16(simd_abs_diff_epu16(pix1_1, pix1_0), simd_abs_diff_epu16(pix1_1, pix1_2));
+    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3));
+    __m256i temp = simd_clamp_epu16(pix1_1, mil0, mal0);
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(pix1_1, mil2, mal2), _mm256_cmpeq_epi16(mind, d2));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(pix1_1, mil1, mal1), _mm256_cmpeq_epi16(mind, d1));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(pix1_1, mil3, mal3), _mm256_cmpeq_epi16(mind, d3));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
 static void remove_grain_mode18_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -22867,24 +22972,20 @@ static void remove_grain_mode18_32(
     __m256 mil2 = _mm256_min_ps(pix0_2, pix2_0);
     __m256 mal3 = _mm256_max_ps(pix1_0, pix1_2);
     __m256 mil3 = _mm256_min_ps(pix1_0, pix1_2);
-    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_0));
-    d0 = _mm256_max_ps(d0, simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_2)));
-    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_1));
-    d1 = _mm256_max_ps(d1, simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_1)));
-    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_2));
-    d2 = _mm256_max_ps(d2, simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_0)));
-    __m256 d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_0));
-    d3 = _mm256_max_ps(d3, simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_2)));
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
-    __m256 temp = _mm256_max_ps(_mm256_min_ps(pix1_1, mal0), mil0);
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(pix1_1, mal2), mil2), _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(pix1_1, mal1), mil1), _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(pix1_1, mal3), mil3), _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
+    __m256 d0 = _mm256_max_ps(simd_abs_diff_ps(pix1_1, pix0_0), simd_abs_diff_ps(pix1_1, pix2_2));
+    __m256 d1 = _mm256_max_ps(simd_abs_diff_ps(pix1_1, pix0_1), simd_abs_diff_ps(pix1_1, pix2_1));
+    __m256 d2 = _mm256_max_ps(simd_abs_diff_ps(pix1_1, pix0_2), simd_abs_diff_ps(pix1_1, pix2_0));
+    __m256 d3 = _mm256_max_ps(simd_abs_diff_ps(pix1_1, pix1_0), simd_abs_diff_ps(pix1_1, pix1_2));
+    __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3));
+    __m256 temp = simd_clamp_ps(pix1_1, mil0, mal0);
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(pix1_1, mil2, mal2), _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(pix1_1, mil1, mal1), _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(pix1_1, mil3, mal3), _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
     _mm256_storeu_ps(ptrd + x, temp);
 }
 
 static void remove_grain_mode19_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -22903,7 +23004,7 @@ static void remove_grain_mode19_8(
 }
 
 static void remove_grain_mode19_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -22922,7 +23023,7 @@ static void remove_grain_mode19_16(
 }
 
 static void remove_grain_mode19_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -22934,14 +23035,13 @@ static void remove_grain_mode19_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
-    __m256 temp = _mm256_add_ps(_mm256_add_ps(pix0_0, pix0_2), _mm256_add_ps(pix2_0, pix2_2));
-    temp = _mm256_add_ps(temp, _mm256_add_ps(_mm256_add_ps(pix0_1, pix1_2), _mm256_add_ps(pix1_0, pix2_1)));
-    temp = _mm256_div_ps(temp, _mm256_set1_ps(8.0F));
+    __m256 temp = simd_avg_ps(simd_avg_ps(pix0_0, pix0_2), simd_avg_ps(pix2_0, pix2_2));
+    temp = simd_avg_ps(temp, simd_avg_ps(simd_avg_ps(pix0_1, pix1_2), simd_avg_ps(pix1_0, pix2_1)));
     _mm256_storeu_ps(ptrd + x, temp);
 }
 
 static void remove_grain_mode20_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -22981,7 +23081,7 @@ static void remove_grain_mode20_8(
 }
 
 static void remove_grain_mode20_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -23021,7 +23121,7 @@ static void remove_grain_mode20_16(
 }
 
 static void remove_grain_mode20_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -23034,18 +23134,17 @@ static void remove_grain_mode20_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
-    __m256 temp = _mm256_add_ps(_mm256_add_ps(pix0_0, pix0_2), _mm256_add_ps(_mm256_add_ps(pix2_0, pix2_2), pix1_1));
-    temp = _mm256_add_ps(temp, _mm256_add_ps(_mm256_add_ps(pix0_1, pix1_2), _mm256_add_ps(pix1_0, pix2_1)));
+    __m256 temp = _mm256_add_ps(_mm256_add_ps(pix0_0, pix2_2), _mm256_add_ps(_mm256_add_ps(pix0_2, pix2_0), pix1_1));
+    temp = _mm256_add_ps(temp, _mm256_add_ps(_mm256_add_ps(pix0_1, pix2_1), _mm256_add_ps(pix1_0, pix1_2)));
     temp = _mm256_div_ps(temp, _mm256_set1_ps(9.0F));
     _mm256_storeu_ps(ptrd + x, temp);
 }
 
 static void remove_grain_mode21_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
-    __m256i mask = _mm256_set1_epi8(0x7F);
     __m256i pix0_0 = _mm256_loadu_si256((const __m256i*)(ptrs - stride + x - 1));
     __m256i pix0_1 = _mm256_loadu_si256((const __m256i*)(ptrs - stride + x));
     __m256i pix0_2 = _mm256_loadu_si256((const __m256i*)(ptrs - stride + x + 1));
@@ -23055,25 +23154,21 @@ static void remove_grain_mode21_8(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
+    __m256i lo0 = simd_floor_avg_epu8(pix0_0, pix2_2);
+    __m256i lo1 = simd_floor_avg_epu8(pix0_1, pix2_1);
+    __m256i lo2 = simd_floor_avg_epu8(pix0_2, pix2_0);
+    __m256i lo3 = simd_floor_avg_epu8(pix1_0, pix1_2);
     __m256i hi0 = _mm256_avg_epu8(pix0_0, pix2_2);
     __m256i hi1 = _mm256_avg_epu8(pix0_1, pix2_1);
     __m256i hi2 = _mm256_avg_epu8(pix0_2, pix2_0);
     __m256i hi3 = _mm256_avg_epu8(pix1_0, pix1_2);
-    __m256i lo0 = _mm256_srli_epi16(_mm256_xor_si256(pix0_0, pix2_2), 1);
-    lo0 = _mm256_adds_epu8(_mm256_and_si256(lo0, mask), _mm256_and_si256(pix0_0, pix2_2));
-    __m256i lo1 = _mm256_srli_epi16(_mm256_xor_si256(pix0_1, pix2_1), 1);
-    lo1 = _mm256_adds_epu8(_mm256_and_si256(lo1, mask), _mm256_and_si256(pix0_1, pix2_1));
-    __m256i lo2 = _mm256_srli_epi16(_mm256_xor_si256(pix0_2, pix2_0), 1);
-    lo2 = _mm256_adds_epu8(_mm256_and_si256(lo2, mask), _mm256_and_si256(pix0_2, pix2_0));
-    __m256i lo3 = _mm256_srli_epi16(_mm256_xor_si256(pix1_0, pix1_2), 1);
-    lo3 = _mm256_adds_epu8(_mm256_and_si256(lo3, mask), _mm256_and_si256(pix1_0, pix1_2));
-    __m256i maxhi = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(hi0, hi1), hi2), hi3);
-    __m256i minlo = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(lo0, lo1), lo2), lo3);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu8(_mm256_min_epu8(pix1_1, maxhi), minlo));
+    __m256i minlo = _mm256_min_epu8(_mm256_min_epu8(lo0, lo1), _mm256_min_epu8(lo2, lo3));
+    __m256i maxhi = _mm256_max_epu8(_mm256_max_epu8(hi0, hi1), _mm256_max_epu8(hi2, hi3));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu8(pix1_1, minlo, maxhi));
 }
 
 static void remove_grain_mode21_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -23086,25 +23181,21 @@ static void remove_grain_mode21_16(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
+    __m256i lo0 = simd_floor_avg_epu16(pix0_0, pix2_2);
+    __m256i lo1 = simd_floor_avg_epu16(pix0_1, pix2_1);
+    __m256i lo2 = simd_floor_avg_epu16(pix0_2, pix2_0);
+    __m256i lo3 = simd_floor_avg_epu16(pix1_0, pix1_2);
     __m256i hi0 = _mm256_avg_epu16(pix0_0, pix2_2);
     __m256i hi1 = _mm256_avg_epu16(pix0_1, pix2_1);
     __m256i hi2 = _mm256_avg_epu16(pix0_2, pix2_0);
     __m256i hi3 = _mm256_avg_epu16(pix1_0, pix1_2);
-    __m256i lo0 = _mm256_srli_epi16(_mm256_xor_si256(pix0_0, pix2_2), 1);
-    lo0 = _mm256_adds_epu16(lo0, _mm256_and_si256(pix0_0, pix2_2));
-    __m256i lo1 = _mm256_srli_epi16(_mm256_xor_si256(pix0_1, pix2_1), 1);
-    lo1 = _mm256_adds_epu16(lo1, _mm256_and_si256(pix0_1, pix2_1));
-    __m256i lo2 = _mm256_srli_epi16(_mm256_xor_si256(pix0_2, pix2_0), 1);
-    lo2 = _mm256_adds_epu16(lo2, _mm256_and_si256(pix0_2, pix2_0));
-    __m256i lo3 = _mm256_srli_epi16(_mm256_xor_si256(pix1_0, pix1_2), 1);
-    lo3 = _mm256_adds_epu16(lo3, _mm256_and_si256(pix1_0, pix1_2));
-    __m256i maxhi = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(hi0, hi1), hi2), hi3);
-    __m256i minlo = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(lo0, lo1), lo2), lo3);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu16(_mm256_min_epu16(pix1_1, maxhi), minlo));
+    __m256i minlo = _mm256_min_epu16(_mm256_min_epu16(lo0, lo1), _mm256_min_epu16(lo2, lo3));
+    __m256i maxhi = _mm256_max_epu16(_mm256_max_epu16(hi0, hi1), _mm256_max_epu16(hi2, hi3));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu16(pix1_1, minlo, maxhi));
 }
 
 static void remove_grain_mode22_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -23121,13 +23212,13 @@ static void remove_grain_mode22_8(
     __m256i d1 = _mm256_avg_epu8(pix0_1, pix2_1);
     __m256i d2 = _mm256_avg_epu8(pix0_2, pix2_0);
     __m256i d3 = _mm256_avg_epu8(pix1_0, pix1_2);
-    __m256i maxd = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(d0, d1), d2), d3);
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu8(_mm256_min_epu8(pix1_1, maxd), mind));
+    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3));
+    __m256i maxd = _mm256_max_epu8(_mm256_max_epu8(d0, d1), _mm256_max_epu8(d2, d3));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu8(pix1_1, mind, maxd));
 }
 
 static void remove_grain_mode22_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -23144,13 +23235,13 @@ static void remove_grain_mode22_16(
     __m256i d1 = _mm256_avg_epu16(pix0_1, pix2_1);
     __m256i d2 = _mm256_avg_epu16(pix0_2, pix2_0);
     __m256i d3 = _mm256_avg_epu16(pix1_0, pix1_2);
-    __m256i maxd = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(d0, d1), d2), d3);
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu16(_mm256_min_epu16(pix1_1, maxd), mind));
+    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3));
+    __m256i maxd = _mm256_max_epu16(_mm256_max_epu16(d0, d1), _mm256_max_epu16(d2, d3));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu16(pix1_1, mind, maxd));
 }
 
 static void remove_grain_mode22_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -23167,13 +23258,13 @@ static void remove_grain_mode22_32(
     __m256 d1 = simd_avg_ps(pix0_1, pix2_1);
     __m256 d2 = simd_avg_ps(pix0_2, pix2_0);
     __m256 d3 = simd_avg_ps(pix1_0, pix1_2);
-    __m256 maxd = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(d0, d1), d2), d3);
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
-    _mm256_storeu_ps(ptrd + x, _mm256_max_ps(_mm256_min_ps(pix1_1, maxd), mind));
+    __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3));
+    __m256 maxd = _mm256_max_ps(_mm256_max_ps(d0, d1), _mm256_max_ps(d2, d3));
+    _mm256_storeu_ps(ptrd + x, simd_clamp_ps(pix1_1, mind, maxd));
 }
 
 static void remove_grain_mode23_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -23206,13 +23297,13 @@ static void remove_grain_mode23_8(
     __m256i lo1 = _mm256_min_epu8(_mm256_subs_epu8(mil1, pix1_1), d1);
     __m256i lo2 = _mm256_min_epu8(_mm256_subs_epu8(mil2, pix1_1), d2);
     __m256i lo3 = _mm256_min_epu8(_mm256_subs_epu8(mil3, pix1_1), d3);
-    __m256i maxhi = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(hi0, hi1), hi2), hi3);
-    __m256i maxlo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(lo0, lo1), lo2), lo3);
+    __m256i maxhi = _mm256_max_epu8(_mm256_max_epu8(hi0, hi1), _mm256_max_epu8(hi2, hi3));
+    __m256i maxlo = _mm256_max_epu8(_mm256_max_epu8(lo0, lo1), _mm256_max_epu8(lo2, lo3));
     _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_adds_epu8(_mm256_subs_epu8(pix1_1, maxhi), maxlo));
 }
 
 static void remove_grain_mode23_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -23245,17 +23336,16 @@ static void remove_grain_mode23_16(
     __m256i lo1 = _mm256_min_epu16(_mm256_subs_epu16(mil1, pix1_1), d1);
     __m256i lo2 = _mm256_min_epu16(_mm256_subs_epu16(mil2, pix1_1), d2);
     __m256i lo3 = _mm256_min_epu16(_mm256_subs_epu16(mil3, pix1_1), d3);
-    __m256i maxhi = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(hi0, hi1), hi2), hi3);
-    __m256i maxlo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(lo0, lo1), lo2), lo3);
+    __m256i maxhi = _mm256_max_epu16(_mm256_max_epu16(hi0, hi1), _mm256_max_epu16(hi2, hi3));
+    __m256i maxlo = _mm256_max_epu16(_mm256_max_epu16(lo0, lo1), _mm256_max_epu16(lo2, lo3));
     _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_adds_epu16(_mm256_subs_epu16(pix1_1, maxhi), maxlo));
 }
 
 static void remove_grain_mode23_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
-    __m256 zero = _mm256_setzero_ps();
     __m256 pix0_0 = _mm256_loadu_ps(ptrs - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs - stride + x);
     __m256 pix0_2 = _mm256_loadu_ps(ptrs - stride + x + 1);
@@ -23277,21 +23367,21 @@ static void remove_grain_mode23_32(
     __m256 d1 = _mm256_sub_ps(mal1, mil1);
     __m256 d2 = _mm256_sub_ps(mal2, mil2);
     __m256 d3 = _mm256_sub_ps(mal3, mil3);
-    __m256 hi0 = _mm256_min_ps(_mm256_sub_ps(pix1_1, mal0), d0);
-    __m256 hi1 = _mm256_min_ps(_mm256_sub_ps(pix1_1, mal1), d1);
-    __m256 hi2 = _mm256_min_ps(_mm256_sub_ps(pix1_1, mal2), d2);
-    __m256 hi3 = _mm256_min_ps(_mm256_sub_ps(pix1_1, mal3), d3);
-    __m256 lo0 = _mm256_min_ps(_mm256_sub_ps(mil0, pix1_1), d0);
-    __m256 lo1 = _mm256_min_ps(_mm256_sub_ps(mil1, pix1_1), d1);
-    __m256 lo2 = _mm256_min_ps(_mm256_sub_ps(mil2, pix1_1), d2);
-    __m256 lo3 = _mm256_min_ps(_mm256_sub_ps(mil3, pix1_1), d3);
-    __m256 maxhi = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(_mm256_max_ps(hi0, hi1), hi2), hi3), zero);
-    __m256 maxlo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(_mm256_max_ps(lo0, lo1), lo2), lo3), zero);
-    _mm256_storeu_ps(ptrd + x, _mm256_add_ps(_mm256_sub_ps(pix1_1, maxhi), maxlo));
+    __m256 hi0 = _mm256_min_ps(simd_sub_zero_ps(pix1_1, mal0), d0);
+    __m256 hi1 = _mm256_min_ps(simd_sub_zero_ps(pix1_1, mal1), d1);
+    __m256 hi2 = _mm256_min_ps(simd_sub_zero_ps(pix1_1, mal2), d2);
+    __m256 hi3 = _mm256_min_ps(simd_sub_zero_ps(pix1_1, mal3), d3);
+    __m256 lo0 = _mm256_min_ps(simd_sub_zero_ps(mil0, pix1_1), d0);
+    __m256 lo1 = _mm256_min_ps(simd_sub_zero_ps(mil1, pix1_1), d1);
+    __m256 lo2 = _mm256_min_ps(simd_sub_zero_ps(mil2, pix1_1), d2);
+    __m256 lo3 = _mm256_min_ps(simd_sub_zero_ps(mil3, pix1_1), d3);
+    __m256 maxhi = _mm256_max_ps(_mm256_max_ps(hi0, hi1), _mm256_max_ps(hi2, hi3));
+    __m256 maxlo = _mm256_max_ps(_mm256_max_ps(lo0, lo1), _mm256_max_ps(lo2, lo3));
+    _mm256_storeu_ps(ptrd + x, ctx ? simd_add_phalf_ps(simd_sub_mhalf_ps(pix1_1, maxhi), maxlo) : simd_add_one_ps(simd_sub_zero_ps(pix1_1, maxhi), maxlo));
 }
 
 static void remove_grain_mode24_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -23324,7 +23414,7 @@ static void remove_grain_mode24_8(
     __m256i hi1 = _mm256_min_epu8(_mm256_subs_epu8(d1, t1), t1);
     __m256i hi2 = _mm256_min_epu8(_mm256_subs_epu8(d2, t2), t2);
     __m256i hi3 = _mm256_min_epu8(_mm256_subs_epu8(d3, t3), t3);
-    __m256i maxhi = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(hi0, hi1), hi2), hi3);
+    __m256i maxhi = _mm256_max_epu8(_mm256_max_epu8(hi0, hi1), _mm256_max_epu8(hi2, hi3));
     t0 = _mm256_subs_epu8(mil0, pix1_1);
     t1 = _mm256_subs_epu8(mil1, pix1_1);
     t2 = _mm256_subs_epu8(mil2, pix1_1);
@@ -23333,12 +23423,12 @@ static void remove_grain_mode24_8(
     __m256i lo1 = _mm256_min_epu8(_mm256_subs_epu8(d1, t1), t1);
     __m256i lo2 = _mm256_min_epu8(_mm256_subs_epu8(d2, t2), t2);
     __m256i lo3 = _mm256_min_epu8(_mm256_subs_epu8(d3, t3), t3);
-    __m256i maxlo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(lo0, lo1), lo2), lo3);
+    __m256i maxlo = _mm256_max_epu8(_mm256_max_epu8(lo0, lo1), _mm256_max_epu8(lo2, lo3));
     _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_adds_epu8(_mm256_subs_epu8(pix1_1, maxhi), maxlo));
 }
 
 static void remove_grain_mode24_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -23371,7 +23461,7 @@ static void remove_grain_mode24_16(
     __m256i hi1 = _mm256_min_epu16(_mm256_subs_epu16(d1, t1), t1);
     __m256i hi2 = _mm256_min_epu16(_mm256_subs_epu16(d2, t2), t2);
     __m256i hi3 = _mm256_min_epu16(_mm256_subs_epu16(d3, t3), t3);
-    __m256i maxhi = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(hi0, hi1), hi2), hi3);
+    __m256i maxhi = _mm256_max_epu16(_mm256_max_epu16(hi0, hi1), _mm256_max_epu16(hi2, hi3));
     t0 = _mm256_subs_epu16(mil0, pix1_1);
     t1 = _mm256_subs_epu16(mil1, pix1_1);
     t2 = _mm256_subs_epu16(mil2, pix1_1);
@@ -23380,16 +23470,15 @@ static void remove_grain_mode24_16(
     __m256i lo1 = _mm256_min_epu16(_mm256_subs_epu16(d1, t1), t1);
     __m256i lo2 = _mm256_min_epu16(_mm256_subs_epu16(d2, t2), t2);
     __m256i lo3 = _mm256_min_epu16(_mm256_subs_epu16(d3, t3), t3);
-    __m256i maxlo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(lo0, lo1), lo2), lo3);
+    __m256i maxlo = _mm256_max_epu16(_mm256_max_epu16(lo0, lo1), _mm256_max_epu16(lo2, lo3));
     _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_adds_epu16(_mm256_subs_epu16(pix1_1, maxhi), maxlo));
 }
 
 static void remove_grain_mode24_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
-    __m256 zero = _mm256_setzero_ps();
     __m256 pix0_0 = _mm256_loadu_ps(ptrs - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs - stride + x);
     __m256 pix0_2 = _mm256_loadu_ps(ptrs - stride + x + 1);
@@ -23411,35 +23500,34 @@ static void remove_grain_mode24_32(
     __m256 d1 = _mm256_sub_ps(mal1, mil1);
     __m256 d2 = _mm256_sub_ps(mal2, mil2);
     __m256 d3 = _mm256_sub_ps(mal3, mil3);
-    __m256 t0 = _mm256_sub_ps(pix1_1, mal0);
-    __m256 t1 = _mm256_sub_ps(pix1_1, mal1);
-    __m256 t2 = _mm256_sub_ps(pix1_1, mal2);
-    __m256 t3 = _mm256_sub_ps(pix1_1, mal3);
-    __m256 hi0 = _mm256_min_ps(_mm256_sub_ps(d0, t0), t0);
-    __m256 hi1 = _mm256_min_ps(_mm256_sub_ps(d1, t1), t1);
-    __m256 hi2 = _mm256_min_ps(_mm256_sub_ps(d2, t2), t2);
-    __m256 hi3 = _mm256_min_ps(_mm256_sub_ps(d3, t3), t3);
-    __m256 maxhi = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(_mm256_max_ps(hi0, hi1), hi2), hi3), zero);
-    t0 = _mm256_sub_ps(mil0, pix1_1);
-    t1 = _mm256_sub_ps(mil1, pix1_1);
-    t2 = _mm256_sub_ps(mil2, pix1_1);
-    t3 = _mm256_sub_ps(mil3, pix1_1);
-    __m256 lo0 = _mm256_min_ps(_mm256_sub_ps(d0, t0), t0);
-    __m256 lo1 = _mm256_min_ps(_mm256_sub_ps(d1, t1), t1);
-    __m256 lo2 = _mm256_min_ps(_mm256_sub_ps(d2, t2), t2);
-    __m256 lo3 = _mm256_min_ps(_mm256_sub_ps(d3, t3), t3);
-    __m256 maxlo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(_mm256_max_ps(lo0, lo1), lo2), lo3), zero);
-    _mm256_storeu_ps(ptrd + x, _mm256_add_ps(_mm256_sub_ps(pix1_1, maxhi), maxlo));
+    __m256 t0 = simd_sub_zero_ps(pix1_1, mal0);
+    __m256 t1 = simd_sub_zero_ps(pix1_1, mal1);
+    __m256 t2 = simd_sub_zero_ps(pix1_1, mal2);
+    __m256 t3 = simd_sub_zero_ps(pix1_1, mal3);
+    __m256 hi0 = _mm256_min_ps(simd_sub_zero_ps(d0, t0), t0);
+    __m256 hi1 = _mm256_min_ps(simd_sub_zero_ps(d1, t1), t1);
+    __m256 hi2 = _mm256_min_ps(simd_sub_zero_ps(d2, t2), t2);
+    __m256 hi3 = _mm256_min_ps(simd_sub_zero_ps(d3, t3), t3);
+    __m256 maxhi = _mm256_max_ps(_mm256_max_ps(hi0, hi1), _mm256_max_ps(hi2, hi3));
+    t0 = simd_sub_zero_ps(mil0, pix1_1);
+    t1 = simd_sub_zero_ps(mil1, pix1_1);
+    t2 = simd_sub_zero_ps(mil2, pix1_1);
+    t3 = simd_sub_zero_ps(mil3, pix1_1);
+    __m256 lo0 = _mm256_min_ps(simd_sub_zero_ps(d0, t0), t0);
+    __m256 lo1 = _mm256_min_ps(simd_sub_zero_ps(d1, t1), t1);
+    __m256 lo2 = _mm256_min_ps(simd_sub_zero_ps(d2, t2), t2);
+    __m256 lo3 = _mm256_min_ps(simd_sub_zero_ps(d3, t3), t3);
+    __m256 maxlo = _mm256_max_ps(_mm256_max_ps(lo0, lo1), _mm256_max_ps(lo2, lo3));
+    _mm256_storeu_ps(ptrd + x, ctx ? simd_add_phalf_ps(simd_sub_mhalf_ps(pix1_1, maxhi), maxlo) : simd_add_one_ps(simd_sub_zero_ps(pix1_1, maxhi), maxlo));
 }
 
 static void remove_grain_mode25_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
     __m256i zero = _mm256_setzero_si256();
     __m256i vmax = _mm256_set1_epi8(-1);
-    __m256i mask = _mm256_set1_epi8(0x7F);
     __m256i pix0_0 = _mm256_loadu_si256((const __m256i*)(ptrs - stride + x - 1));
     __m256i pix0_1 = _mm256_loadu_si256((const __m256i*)(ptrs - stride + x));
     __m256i pix0_2 = _mm256_loadu_si256((const __m256i*)(ptrs - stride + x + 1));
@@ -23451,64 +23539,49 @@ static void remove_grain_mode25_8(
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
     __m256i temp0 = _mm256_subs_epu8(pix1_0, pix1_1);
     __m256i temp1 = _mm256_subs_epu8(pix1_1, pix1_0);
-    __m256i mask0 = _mm256_cmpeq_epi8(temp0, zero);
-    __m256i mask1 = _mm256_cmpeq_epi8(temp1, zero);
-    __m256i acc0 = _mm256_blendv_epi8(vmax, temp1, mask0);
-    __m256i acc1 = _mm256_blendv_epi8(vmax, temp0, mask1);
+    __m256i acc0 = _mm256_blendv_epi8(vmax, temp1, _mm256_cmpeq_epi8(temp0, zero));
+    __m256i acc1 = _mm256_blendv_epi8(vmax, temp0, _mm256_cmpeq_epi8(temp1, zero));
     temp0 = _mm256_subs_epu8(pix1_2, pix1_1);
     temp1 = _mm256_subs_epu8(pix1_1, pix1_2);
-    mask0 = _mm256_cmpeq_epi8(temp0, zero);
-    mask1 = _mm256_cmpeq_epi8(temp1, zero);
-    acc0 = _mm256_min_epu8(acc0, _mm256_blendv_epi8(vmax, temp1, mask0));
-    acc1 = _mm256_min_epu8(acc1, _mm256_blendv_epi8(vmax, temp0, mask1));
+    acc0 = _mm256_min_epu8(acc0, _mm256_blendv_epi8(vmax, temp1, _mm256_cmpeq_epi8(temp0, zero)));
+    acc1 = _mm256_min_epu8(acc1, _mm256_blendv_epi8(vmax, temp0, _mm256_cmpeq_epi8(temp1, zero)));
     temp0 = _mm256_subs_epu8(pix0_0, pix1_1);
     temp1 = _mm256_subs_epu8(pix1_1, pix0_0);
-    mask0 = _mm256_cmpeq_epi8(temp0, zero);
-    mask1 = _mm256_cmpeq_epi8(temp1, zero);
-    acc0 = _mm256_min_epu8(acc0, _mm256_blendv_epi8(vmax, temp1, mask0));
-    acc1 = _mm256_min_epu8(acc1, _mm256_blendv_epi8(vmax, temp0, mask1));
+    acc0 = _mm256_min_epu8(acc0, _mm256_blendv_epi8(vmax, temp1, _mm256_cmpeq_epi8(temp0, zero)));
+    acc1 = _mm256_min_epu8(acc1, _mm256_blendv_epi8(vmax, temp0, _mm256_cmpeq_epi8(temp1, zero)));
     temp0 = _mm256_subs_epu8(pix0_1, pix1_1);
     temp1 = _mm256_subs_epu8(pix1_1, pix0_1);
-    mask0 = _mm256_cmpeq_epi8(temp0, zero);
-    mask1 = _mm256_cmpeq_epi8(temp1, zero);
-    acc0 = _mm256_min_epu8(acc0, _mm256_blendv_epi8(vmax, temp1, mask0));
-    acc1 = _mm256_min_epu8(acc1, _mm256_blendv_epi8(vmax, temp0, mask1));
+    acc0 = _mm256_min_epu8(acc0, _mm256_blendv_epi8(vmax, temp1, _mm256_cmpeq_epi8(temp0, zero)));
+    acc1 = _mm256_min_epu8(acc1, _mm256_blendv_epi8(vmax, temp0, _mm256_cmpeq_epi8(temp1, zero)));
     temp0 = _mm256_subs_epu8(pix0_2, pix1_1);
     temp1 = _mm256_subs_epu8(pix1_1, pix0_2);
-    mask0 = _mm256_cmpeq_epi8(temp0, zero);
-    mask1 = _mm256_cmpeq_epi8(temp1, zero);
-    acc0 = _mm256_min_epu8(acc0, _mm256_blendv_epi8(vmax, temp1, mask0));
-    acc1 = _mm256_min_epu8(acc1, _mm256_blendv_epi8(vmax, temp0, mask1));
+    acc0 = _mm256_min_epu8(acc0, _mm256_blendv_epi8(vmax, temp1, _mm256_cmpeq_epi8(temp0, zero)));
+    acc1 = _mm256_min_epu8(acc1, _mm256_blendv_epi8(vmax, temp0, _mm256_cmpeq_epi8(temp1, zero)));
     temp0 = _mm256_subs_epu8(pix2_0, pix1_1);
     temp1 = _mm256_subs_epu8(pix1_1, pix2_0);
-    mask0 = _mm256_cmpeq_epi8(temp0, zero);
-    mask1 = _mm256_cmpeq_epi8(temp1, zero);
-    acc0 = _mm256_min_epu8(acc0, _mm256_blendv_epi8(vmax, temp1, mask0));
-    acc1 = _mm256_min_epu8(acc1, _mm256_blendv_epi8(vmax, temp0, mask1));
+    acc0 = _mm256_min_epu8(acc0, _mm256_blendv_epi8(vmax, temp1, _mm256_cmpeq_epi8(temp0, zero)));
+    acc1 = _mm256_min_epu8(acc1, _mm256_blendv_epi8(vmax, temp0, _mm256_cmpeq_epi8(temp1, zero)));
     temp0 = _mm256_subs_epu8(pix2_1, pix1_1);
     temp1 = _mm256_subs_epu8(pix1_1, pix2_1);
-    mask0 = _mm256_cmpeq_epi8(temp0, zero);
-    mask1 = _mm256_cmpeq_epi8(temp1, zero);
-    acc0 = _mm256_min_epu8(acc0, _mm256_blendv_epi8(vmax, temp1, mask0));
-    acc1 = _mm256_min_epu8(acc1, _mm256_blendv_epi8(vmax, temp0, mask1));
+    acc0 = _mm256_min_epu8(acc0, _mm256_blendv_epi8(vmax, temp1, _mm256_cmpeq_epi8(temp0, zero)));
+    acc1 = _mm256_min_epu8(acc1, _mm256_blendv_epi8(vmax, temp0, _mm256_cmpeq_epi8(temp1, zero)));
     temp0 = _mm256_subs_epu8(pix2_2, pix1_1);
     temp1 = _mm256_subs_epu8(pix1_1, pix2_2);
-    mask0 = _mm256_cmpeq_epi8(temp0, zero);
-    mask1 = _mm256_cmpeq_epi8(temp1, zero);
-    acc0 = _mm256_min_epu8(acc0, _mm256_blendv_epi8(vmax, temp1, mask0));
-    acc1 = _mm256_min_epu8(acc1, _mm256_blendv_epi8(vmax, temp0, mask1));
-    temp0 = _mm256_min_epu8(_mm256_and_si256(_mm256_srli_epi16(acc1, 1), mask), _mm256_subs_epu8(acc0, acc1));
-    temp1 = _mm256_min_epu8(_mm256_and_si256(_mm256_srli_epi16(acc0, 1), mask), _mm256_subs_epu8(acc1, acc0));
+    acc0 = _mm256_min_epu8(acc0, _mm256_blendv_epi8(vmax, temp1, _mm256_cmpeq_epi8(temp0, zero)));
+    acc1 = _mm256_min_epu8(acc1, _mm256_blendv_epi8(vmax, temp0, _mm256_cmpeq_epi8(temp1, zero)));
+    temp0 = _mm256_min_epu8(simd_srli_epi8(acc1, 1), _mm256_subs_epu8(acc0, acc1));
+    temp1 = _mm256_min_epu8(simd_srli_epi8(acc0, 1), _mm256_subs_epu8(acc1, acc0));
     _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_subs_epu8(_mm256_adds_epu8(pix1_1, temp0), temp1));
 }
 
 static void remove_grain_mode25_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
     __m256i zero = _mm256_setzero_si256();
     __m256i vmax = _mm256_set1_epi16(-1);
+    __m256i vctx = _mm256_set1_epi16((1 << ctx) - 1);
     __m256i pix0_0 = _mm256_loadu_si256((const __m256i*)(ptrs - stride + x - 1));
     __m256i pix0_1 = _mm256_loadu_si256((const __m256i*)(ptrs - stride + x));
     __m256i pix0_2 = _mm256_loadu_si256((const __m256i*)(ptrs - stride + x + 1));
@@ -23520,64 +23593,48 @@ static void remove_grain_mode25_16(
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs + stride + x + 1));
     __m256i temp0 = _mm256_subs_epu16(pix1_0, pix1_1);
     __m256i temp1 = _mm256_subs_epu16(pix1_1, pix1_0);
-    __m256i mask0 = _mm256_cmpeq_epi16(temp0, zero);
-    __m256i mask1 = _mm256_cmpeq_epi16(temp1, zero);
-    __m256i acc0 = _mm256_blendv_epi8(vmax, temp1, mask0);
-    __m256i acc1 = _mm256_blendv_epi8(vmax, temp0, mask1);
+    __m256i acc0 = _mm256_blendv_epi8(vmax, temp1, _mm256_cmpeq_epi16(temp0, zero));
+    __m256i acc1 = _mm256_blendv_epi8(vmax, temp0, _mm256_cmpeq_epi16(temp1, zero));
     temp0 = _mm256_subs_epu16(pix1_2, pix1_1);
     temp1 = _mm256_subs_epu16(pix1_1, pix1_2);
-    mask0 = _mm256_cmpeq_epi16(temp0, zero);
-    mask1 = _mm256_cmpeq_epi16(temp1, zero);
-    acc0 = _mm256_min_epu16(acc0, _mm256_blendv_epi8(vmax, temp1, mask0));
-    acc1 = _mm256_min_epu16(acc1, _mm256_blendv_epi8(vmax, temp0, mask1));
+    acc0 = _mm256_min_epu16(acc0, _mm256_blendv_epi8(vmax, temp1, _mm256_cmpeq_epi16(temp0, zero)));
+    acc1 = _mm256_min_epu16(acc1, _mm256_blendv_epi8(vmax, temp0, _mm256_cmpeq_epi16(temp1, zero)));
     temp0 = _mm256_subs_epu16(pix0_0, pix1_1);
     temp1 = _mm256_subs_epu16(pix1_1, pix0_0);
-    mask0 = _mm256_cmpeq_epi16(temp0, zero);
-    mask1 = _mm256_cmpeq_epi16(temp1, zero);
-    acc0 = _mm256_min_epu16(acc0, _mm256_blendv_epi8(vmax, temp1, mask0));
-    acc1 = _mm256_min_epu16(acc1, _mm256_blendv_epi8(vmax, temp0, mask1));
+    acc0 = _mm256_min_epu16(acc0, _mm256_blendv_epi8(vmax, temp1, _mm256_cmpeq_epi16(temp0, zero)));
+    acc1 = _mm256_min_epu16(acc1, _mm256_blendv_epi8(vmax, temp0, _mm256_cmpeq_epi16(temp1, zero)));
     temp0 = _mm256_subs_epu16(pix0_1, pix1_1);
     temp1 = _mm256_subs_epu16(pix1_1, pix0_1);
-    mask0 = _mm256_cmpeq_epi16(temp0, zero);
-    mask1 = _mm256_cmpeq_epi16(temp1, zero);
-    acc0 = _mm256_min_epu16(acc0, _mm256_blendv_epi8(vmax, temp1, mask0));
-    acc1 = _mm256_min_epu16(acc1, _mm256_blendv_epi8(vmax, temp0, mask1));
+    acc0 = _mm256_min_epu16(acc0, _mm256_blendv_epi8(vmax, temp1, _mm256_cmpeq_epi16(temp0, zero)));
+    acc1 = _mm256_min_epu16(acc1, _mm256_blendv_epi8(vmax, temp0, _mm256_cmpeq_epi16(temp1, zero)));
     temp0 = _mm256_subs_epu16(pix0_2, pix1_1);
     temp1 = _mm256_subs_epu16(pix1_1, pix0_2);
-    mask0 = _mm256_cmpeq_epi16(temp0, zero);
-    mask1 = _mm256_cmpeq_epi16(temp1, zero);
-    acc0 = _mm256_min_epu16(acc0, _mm256_blendv_epi8(vmax, temp1, mask0));
-    acc1 = _mm256_min_epu16(acc1, _mm256_blendv_epi8(vmax, temp0, mask1));
+    acc0 = _mm256_min_epu16(acc0, _mm256_blendv_epi8(vmax, temp1, _mm256_cmpeq_epi16(temp0, zero)));
+    acc1 = _mm256_min_epu16(acc1, _mm256_blendv_epi8(vmax, temp0, _mm256_cmpeq_epi16(temp1, zero)));
     temp0 = _mm256_subs_epu16(pix2_0, pix1_1);
     temp1 = _mm256_subs_epu16(pix1_1, pix2_0);
-    mask0 = _mm256_cmpeq_epi16(temp0, zero);
-    mask1 = _mm256_cmpeq_epi16(temp1, zero);
-    acc0 = _mm256_min_epu16(acc0, _mm256_blendv_epi8(vmax, temp1, mask0));
-    acc1 = _mm256_min_epu16(acc1, _mm256_blendv_epi8(vmax, temp0, mask1));
+    acc0 = _mm256_min_epu16(acc0, _mm256_blendv_epi8(vmax, temp1, _mm256_cmpeq_epi16(temp0, zero)));
+    acc1 = _mm256_min_epu16(acc1, _mm256_blendv_epi8(vmax, temp0, _mm256_cmpeq_epi16(temp1, zero)));
     temp0 = _mm256_subs_epu16(pix2_1, pix1_1);
     temp1 = _mm256_subs_epu16(pix1_1, pix2_1);
-    mask0 = _mm256_cmpeq_epi16(temp0, zero);
-    mask1 = _mm256_cmpeq_epi16(temp1, zero);
-    acc0 = _mm256_min_epu16(acc0, _mm256_blendv_epi8(vmax, temp1, mask0));
-    acc1 = _mm256_min_epu16(acc1, _mm256_blendv_epi8(vmax, temp0, mask1));
+    acc0 = _mm256_min_epu16(acc0, _mm256_blendv_epi8(vmax, temp1, _mm256_cmpeq_epi16(temp0, zero)));
+    acc1 = _mm256_min_epu16(acc1, _mm256_blendv_epi8(vmax, temp0, _mm256_cmpeq_epi16(temp1, zero)));
     temp0 = _mm256_subs_epu16(pix2_2, pix1_1);
     temp1 = _mm256_subs_epu16(pix1_1, pix2_2);
-    mask0 = _mm256_cmpeq_epi16(temp0, zero);
-    mask1 = _mm256_cmpeq_epi16(temp1, zero);
-    acc0 = _mm256_min_epu16(acc0, _mm256_blendv_epi8(vmax, temp1, mask0));
-    acc1 = _mm256_min_epu16(acc1, _mm256_blendv_epi8(vmax, temp0, mask1));
+    acc0 = _mm256_min_epu16(acc0, _mm256_blendv_epi8(vmax, temp1, _mm256_cmpeq_epi16(temp0, zero)));
+    acc1 = _mm256_min_epu16(acc1, _mm256_blendv_epi8(vmax, temp0, _mm256_cmpeq_epi16(temp1, zero)));
     temp0 = _mm256_min_epu16(_mm256_srli_epi16(acc1, 1), _mm256_subs_epu16(acc0, acc1));
     temp1 = _mm256_min_epu16(_mm256_srli_epi16(acc0, 1), _mm256_subs_epu16(acc1, acc0));
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_subs_epu16(_mm256_adds_epu16(pix1_1, temp0), temp1));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_subs_epu16(_mm256_min_epu16(_mm256_adds_epu16(pix1_1, temp0), vctx), temp1));
 }
 
 static void remove_grain_mode25_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
     __m256 zero = _mm256_setzero_ps();
-    __m256 vmax = _mm256_set1_ps(std::numeric_limits<float>::max());
+    __m256 vmax = _mm256_set1_ps(1.0F);
     __m256 vdiv = _mm256_set1_ps(2.0F);
     __m256 pix0_0 = _mm256_loadu_ps(ptrs - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs - stride + x);
@@ -23588,61 +23645,45 @@ static void remove_grain_mode25_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs + stride + x + 1);
-    __m256 temp0 = _mm256_sub_ps(pix1_0, pix1_1);
-    __m256 temp1 = _mm256_sub_ps(pix1_1, pix1_0);
-    __m256 mask0 = _mm256_cmp_ps(temp0, zero, _CMP_LE_OQ);
-    __m256 mask1 = _mm256_cmp_ps(temp1, zero, _CMP_LE_OQ);
-    __m256 acc0 = _mm256_blendv_ps(vmax, temp1, mask0);
-    __m256 acc1 = _mm256_blendv_ps(vmax, temp0, mask1);
-    temp0 = _mm256_sub_ps(pix1_2, pix1_1);
-    temp1 = _mm256_sub_ps(pix1_1, pix1_2);
-    mask0 = _mm256_cmp_ps(temp0, zero, _CMP_LE_OQ);
-    mask1 = _mm256_cmp_ps(temp1, zero, _CMP_LE_OQ);
-    acc0 = _mm256_min_ps(acc0, _mm256_blendv_ps(vmax, temp1, mask0));
-    acc1 = _mm256_min_ps(acc1, _mm256_blendv_ps(vmax, temp0, mask1));
-    temp0 = _mm256_sub_ps(pix0_0, pix1_1);
-    temp1 = _mm256_sub_ps(pix1_1, pix0_0);
-    mask0 = _mm256_cmp_ps(temp0, zero, _CMP_LE_OQ);
-    mask1 = _mm256_cmp_ps(temp1, zero, _CMP_LE_OQ);
-    acc0 = _mm256_min_ps(acc0, _mm256_blendv_ps(vmax, temp1, mask0));
-    acc1 = _mm256_min_ps(acc1, _mm256_blendv_ps(vmax, temp0, mask1));
-    temp0 = _mm256_sub_ps(pix0_1, pix1_1);
-    temp1 = _mm256_sub_ps(pix1_1, pix0_1);
-    mask0 = _mm256_cmp_ps(temp0, zero, _CMP_LE_OQ);
-    mask1 = _mm256_cmp_ps(temp1, zero, _CMP_LE_OQ);
-    acc0 = _mm256_min_ps(acc0, _mm256_blendv_ps(vmax, temp1, mask0));
-    acc1 = _mm256_min_ps(acc1, _mm256_blendv_ps(vmax, temp0, mask1));
-    temp0 = _mm256_sub_ps(pix0_2, pix1_1);
-    temp1 = _mm256_sub_ps(pix1_1, pix0_2);
-    mask0 = _mm256_cmp_ps(temp0, zero, _CMP_LE_OQ);
-    mask1 = _mm256_cmp_ps(temp1, zero, _CMP_LE_OQ);
-    acc0 = _mm256_min_ps(acc0, _mm256_blendv_ps(vmax, temp1, mask0));
-    acc1 = _mm256_min_ps(acc1, _mm256_blendv_ps(vmax, temp0, mask1));
-    temp0 = _mm256_sub_ps(pix2_0, pix1_1);
-    temp1 = _mm256_sub_ps(pix1_1, pix2_0);
-    mask0 = _mm256_cmp_ps(temp0, zero, _CMP_LE_OQ);
-    mask1 = _mm256_cmp_ps(temp1, zero, _CMP_LE_OQ);
-    acc0 = _mm256_min_ps(acc0, _mm256_blendv_ps(vmax, temp1, mask0));
-    acc1 = _mm256_min_ps(acc1, _mm256_blendv_ps(vmax, temp0, mask1));
-    temp0 = _mm256_sub_ps(pix2_1, pix1_1);
-    temp1 = _mm256_sub_ps(pix1_1, pix2_1);
-    mask0 = _mm256_cmp_ps(temp0, zero, _CMP_LE_OQ);
-    mask1 = _mm256_cmp_ps(temp1, zero, _CMP_LE_OQ);
-    acc0 = _mm256_min_ps(acc0, _mm256_blendv_ps(vmax, temp1, mask0));
-    acc1 = _mm256_min_ps(acc1, _mm256_blendv_ps(vmax, temp0, mask1));
-    temp0 = _mm256_sub_ps(pix2_2, pix1_1);
-    temp1 = _mm256_sub_ps(pix1_1, pix2_2);
-    mask0 = _mm256_cmp_ps(temp0, zero, _CMP_LE_OQ);
-    mask1 = _mm256_cmp_ps(temp1, zero, _CMP_LE_OQ);
-    acc0 = _mm256_min_ps(acc0, _mm256_blendv_ps(vmax, temp1, mask0));
-    acc1 = _mm256_min_ps(acc1, _mm256_blendv_ps(vmax, temp0, mask1));
-    temp0 = _mm256_min_ps(_mm256_div_ps(acc1, vdiv), _mm256_max_ps(_mm256_sub_ps(acc0, acc1), zero));
-    temp1 = _mm256_min_ps(_mm256_div_ps(acc0, vdiv), _mm256_max_ps(_mm256_sub_ps(acc1, acc0), zero));
-    _mm256_storeu_ps(ptrd + x, _mm256_sub_ps(_mm256_add_ps(pix1_1, temp0), temp1));
+    __m256 temp0 = simd_sub_zero_ps(pix1_0, pix1_1);
+    __m256 temp1 = simd_sub_zero_ps(pix1_1, pix1_0);
+    __m256 acc0 = _mm256_blendv_ps(vmax, temp1, _mm256_cmp_ps(temp0, zero, _CMP_EQ_OQ));
+    __m256 acc1 = _mm256_blendv_ps(vmax, temp0, _mm256_cmp_ps(temp1, zero, _CMP_EQ_OQ));
+    temp0 = simd_sub_zero_ps(pix1_2, pix1_1);
+    temp1 = simd_sub_zero_ps(pix1_1, pix1_2);
+    acc0 = _mm256_min_ps(acc0, _mm256_blendv_ps(vmax, temp1, _mm256_cmp_ps(temp0, zero, _CMP_EQ_OQ)));
+    acc1 = _mm256_min_ps(acc1, _mm256_blendv_ps(vmax, temp0, _mm256_cmp_ps(temp1, zero, _CMP_EQ_OQ)));
+    temp0 = simd_sub_zero_ps(pix0_0, pix1_1);
+    temp1 = simd_sub_zero_ps(pix1_1, pix0_0);
+    acc0 = _mm256_min_ps(acc0, _mm256_blendv_ps(vmax, temp1, _mm256_cmp_ps(temp0, zero, _CMP_EQ_OQ)));
+    acc1 = _mm256_min_ps(acc1, _mm256_blendv_ps(vmax, temp0, _mm256_cmp_ps(temp1, zero, _CMP_EQ_OQ)));
+    temp0 = simd_sub_zero_ps(pix0_1, pix1_1);
+    temp1 = simd_sub_zero_ps(pix1_1, pix0_1);
+    acc0 = _mm256_min_ps(acc0, _mm256_blendv_ps(vmax, temp1, _mm256_cmp_ps(temp0, zero, _CMP_EQ_OQ)));
+    acc1 = _mm256_min_ps(acc1, _mm256_blendv_ps(vmax, temp0, _mm256_cmp_ps(temp1, zero, _CMP_EQ_OQ)));
+    temp0 = simd_sub_zero_ps(pix0_2, pix1_1);
+    temp1 = simd_sub_zero_ps(pix1_1, pix0_2);
+    acc0 = _mm256_min_ps(acc0, _mm256_blendv_ps(vmax, temp1, _mm256_cmp_ps(temp0, zero, _CMP_EQ_OQ)));
+    acc1 = _mm256_min_ps(acc1, _mm256_blendv_ps(vmax, temp0, _mm256_cmp_ps(temp1, zero, _CMP_EQ_OQ)));
+    temp0 = simd_sub_zero_ps(pix2_0, pix1_1);
+    temp1 = simd_sub_zero_ps(pix1_1, pix2_0);
+    acc0 = _mm256_min_ps(acc0, _mm256_blendv_ps(vmax, temp1, _mm256_cmp_ps(temp0, zero, _CMP_EQ_OQ)));
+    acc1 = _mm256_min_ps(acc1, _mm256_blendv_ps(vmax, temp0, _mm256_cmp_ps(temp1, zero, _CMP_EQ_OQ)));
+    temp0 = simd_sub_zero_ps(pix2_1, pix1_1);
+    temp1 = simd_sub_zero_ps(pix1_1, pix2_1);
+    acc0 = _mm256_min_ps(acc0, _mm256_blendv_ps(vmax, temp1, _mm256_cmp_ps(temp0, zero, _CMP_EQ_OQ)));
+    acc1 = _mm256_min_ps(acc1, _mm256_blendv_ps(vmax, temp0, _mm256_cmp_ps(temp1, zero, _CMP_EQ_OQ)));
+    temp0 = simd_sub_zero_ps(pix2_2, pix1_1);
+    temp1 = simd_sub_zero_ps(pix1_1, pix2_2);
+    acc0 = _mm256_min_ps(acc0, _mm256_blendv_ps(vmax, temp1, _mm256_cmp_ps(temp0, zero, _CMP_EQ_OQ)));
+    acc1 = _mm256_min_ps(acc1, _mm256_blendv_ps(vmax, temp0, _mm256_cmp_ps(temp1, zero, _CMP_EQ_OQ)));
+    temp0 = _mm256_min_ps(_mm256_div_ps(acc1, vdiv), simd_sub_zero_ps(acc0, acc1));
+    temp1 = _mm256_min_ps(_mm256_div_ps(acc0, vdiv), simd_sub_zero_ps(acc1, acc0));
+    _mm256_storeu_ps(ptrd + x, ctx ? simd_sub_mhalf_ps(simd_add_phalf_ps(pix1_1, temp0), temp1) : simd_sub_zero_ps(simd_add_one_ps(pix1_1, temp0), temp1));
 }
 
 static void remove_grain_mode26_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -23663,24 +23704,28 @@ static void remove_grain_mode26_8(
     __m256i mil2 = _mm256_min_epu8(pix0_2, pix1_2);
     __m256i mal3 = _mm256_max_epu8(pix1_2, pix2_2);
     __m256i mil3 = _mm256_min_epu8(pix1_2, pix2_2);
-    __m256i hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3);
-    __m256i lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3);
-    mal0 = _mm256_max_epu8(pix2_1, pix2_2);
-    mil0 = _mm256_min_epu8(pix2_1, pix2_2);
-    mal1 = _mm256_max_epu8(pix2_0, pix2_1);
-    mil1 = _mm256_min_epu8(pix2_0, pix2_1);
-    mal2 = _mm256_max_epu8(pix1_0, pix2_0);
-    mil2 = _mm256_min_epu8(pix1_0, pix2_0);
-    mal3 = _mm256_max_epu8(pix0_0, pix1_0);
-    mil3 = _mm256_min_epu8(pix0_0, pix1_0);
-    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3), lo);
-    __m256i temp = _mm256_max_epu8(_mm256_min_epu8(pix1_1, _mm256_max_epu8(hi, lo)), _mm256_min_epu8(hi, lo));
+    __m256i mal4 = _mm256_max_epu8(pix2_1, pix2_2);
+    __m256i mil4 = _mm256_min_epu8(pix2_1, pix2_2);
+    __m256i mal5 = _mm256_max_epu8(pix2_0, pix2_1);
+    __m256i mil5 = _mm256_min_epu8(pix2_0, pix2_1);
+    __m256i mal6 = _mm256_max_epu8(pix1_0, pix2_0);
+    __m256i mil6 = _mm256_min_epu8(pix1_0, pix2_0);
+    __m256i mal7 = _mm256_max_epu8(pix0_0, pix1_0);
+    __m256i mil7 = _mm256_min_epu8(pix0_0, pix1_0);
+    __m256i hi = _mm256_min_epu8(
+        _mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3)),
+        _mm256_min_epu8(_mm256_min_epu8(mal4, mal5), _mm256_min_epu8(mal6, mal7))
+    );
+    __m256i lo = _mm256_max_epu8(
+        _mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3)),
+        _mm256_max_epu8(_mm256_max_epu8(mil4, mil5), _mm256_max_epu8(mil6, mil7))
+    );
+    __m256i temp = simd_clamp_epu8(pix1_1, _mm256_min_epu8(hi, lo), _mm256_max_epu8(hi, lo));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
 static void remove_grain_mode26_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -23701,24 +23746,28 @@ static void remove_grain_mode26_16(
     __m256i mil2 = _mm256_min_epu16(pix0_2, pix1_2);
     __m256i mal3 = _mm256_max_epu16(pix1_2, pix2_2);
     __m256i mil3 = _mm256_min_epu16(pix1_2, pix2_2);
-    __m256i hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3);
-    __m256i lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3);
-    mal0 = _mm256_max_epu16(pix2_1, pix2_2);
-    mil0 = _mm256_min_epu16(pix2_1, pix2_2);
-    mal1 = _mm256_max_epu16(pix2_0, pix2_1);
-    mil1 = _mm256_min_epu16(pix2_0, pix2_1);
-    mal2 = _mm256_max_epu16(pix1_0, pix2_0);
-    mil2 = _mm256_min_epu16(pix1_0, pix2_0);
-    mal3 = _mm256_max_epu16(pix0_0, pix1_0);
-    mil3 = _mm256_min_epu16(pix0_0, pix1_0);
-    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3), lo);
-    __m256i temp = _mm256_max_epu16(_mm256_min_epu16(pix1_1, _mm256_max_epu16(hi, lo)), _mm256_min_epu16(hi, lo));
+    __m256i mal4 = _mm256_max_epu16(pix2_1, pix2_2);
+    __m256i mil4 = _mm256_min_epu16(pix2_1, pix2_2);
+    __m256i mal5 = _mm256_max_epu16(pix2_0, pix2_1);
+    __m256i mil5 = _mm256_min_epu16(pix2_0, pix2_1);
+    __m256i mal6 = _mm256_max_epu16(pix1_0, pix2_0);
+    __m256i mil6 = _mm256_min_epu16(pix1_0, pix2_0);
+    __m256i mal7 = _mm256_max_epu16(pix0_0, pix1_0);
+    __m256i mil7 = _mm256_min_epu16(pix0_0, pix1_0);
+    __m256i hi = _mm256_min_epu16(
+        _mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3)),
+        _mm256_min_epu16(_mm256_min_epu16(mal4, mal5), _mm256_min_epu16(mal6, mal7))
+    );
+    __m256i lo = _mm256_max_epu16(
+        _mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3)),
+        _mm256_max_epu16(_mm256_max_epu16(mil4, mil5), _mm256_max_epu16(mil6, mil7))
+    );
+    __m256i temp = simd_clamp_epu16(pix1_1, _mm256_min_epu16(hi, lo), _mm256_max_epu16(hi, lo));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
 static void remove_grain_mode26_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -23739,24 +23788,28 @@ static void remove_grain_mode26_32(
     __m256 mil2 = _mm256_min_ps(pix0_2, pix1_2);
     __m256 mal3 = _mm256_max_ps(pix1_2, pix2_2);
     __m256 mil3 = _mm256_min_ps(pix1_2, pix2_2);
-    __m256 hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3);
-    __m256 lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3);
-    mal0 = _mm256_max_ps(pix2_1, pix2_2);
-    mil0 = _mm256_min_ps(pix2_1, pix2_2);
-    mal1 = _mm256_max_ps(pix2_0, pix2_1);
-    mil1 = _mm256_min_ps(pix2_0, pix2_1);
-    mal2 = _mm256_max_ps(pix1_0, pix2_0);
-    mil2 = _mm256_min_ps(pix1_0, pix2_0);
-    mal3 = _mm256_max_ps(pix0_0, pix1_0);
-    mil3 = _mm256_min_ps(pix0_0, pix1_0);
-    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3), lo);
-    __m256 temp = _mm256_max_ps(_mm256_min_ps(pix1_1, _mm256_max_ps(hi, lo)), _mm256_min_ps(hi, lo));
+    __m256 mal4 = _mm256_max_ps(pix2_1, pix2_2);
+    __m256 mil4 = _mm256_min_ps(pix2_1, pix2_2);
+    __m256 mal5 = _mm256_max_ps(pix2_0, pix2_1);
+    __m256 mil5 = _mm256_min_ps(pix2_0, pix2_1);
+    __m256 mal6 = _mm256_max_ps(pix1_0, pix2_0);
+    __m256 mil6 = _mm256_min_ps(pix1_0, pix2_0);
+    __m256 mal7 = _mm256_max_ps(pix0_0, pix1_0);
+    __m256 mil7 = _mm256_min_ps(pix0_0, pix1_0);
+    __m256 hi = _mm256_min_ps(
+        _mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3)),
+        _mm256_min_ps(_mm256_min_ps(mal4, mal5), _mm256_min_ps(mal6, mal7))
+    );
+    __m256 lo = _mm256_max_ps(
+        _mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3)),
+        _mm256_max_ps(_mm256_max_ps(mil4, mil5), _mm256_max_ps(mil6, mil7))
+    );
+    __m256 temp = simd_clamp_ps(pix1_1, _mm256_min_ps(hi, lo), _mm256_max_ps(hi, lo));
     _mm256_storeu_ps(ptrd + x, temp);
 }
 
 static void remove_grain_mode27_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -23777,8 +23830,8 @@ static void remove_grain_mode27_8(
     __m256i mil2 = _mm256_min_epu8(pix2_1, pix2_2);
     __m256i mal3 = _mm256_max_epu8(pix0_1, pix2_1);
     __m256i mil3 = _mm256_min_epu8(pix0_1, pix2_1);
-    __m256i hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3);
-    __m256i lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3);
+    __m256i hi = _mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3));
+    __m256i lo = _mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3));
     mal0 = _mm256_max_epu8(pix0_1, pix0_2);
     mil0 = _mm256_min_epu8(pix0_1, pix0_2);
     mal1 = _mm256_max_epu8(pix2_0, pix2_1);
@@ -23787,8 +23840,8 @@ static void remove_grain_mode27_8(
     mil2 = _mm256_min_epu8(pix0_2, pix2_0);
     mal3 = _mm256_max_epu8(pix0_2, pix1_2);
     mil3 = _mm256_min_epu8(pix0_2, pix1_2);
-    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3)), hi);
+    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3)), lo);
     mal0 = _mm256_max_epu8(pix1_0, pix2_0);
     mil0 = _mm256_min_epu8(pix1_0, pix2_0);
     mal1 = _mm256_max_epu8(pix1_0, pix1_2);
@@ -23797,14 +23850,14 @@ static void remove_grain_mode27_8(
     mil2 = _mm256_min_epu8(pix1_2, pix2_2);
     mal3 = _mm256_max_epu8(pix0_0, pix1_0);
     mil3 = _mm256_min_epu8(pix0_0, pix1_0);
-    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3), lo);
-    __m256i temp = _mm256_max_epu8(_mm256_min_epu8(pix1_1, _mm256_max_epu8(hi, lo)), _mm256_min_epu8(hi, lo));
+    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3)), hi);
+    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3)), lo);
+    __m256i temp = simd_clamp_epu8(pix1_1, _mm256_min_epu8(hi, lo), _mm256_max_epu8(hi, lo));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
 static void remove_grain_mode27_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -23825,8 +23878,8 @@ static void remove_grain_mode27_16(
     __m256i mil2 = _mm256_min_epu16(pix2_1, pix2_2);
     __m256i mal3 = _mm256_max_epu16(pix0_1, pix2_1);
     __m256i mil3 = _mm256_min_epu16(pix0_1, pix2_1);
-    __m256i hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3);
-    __m256i lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3);
+    __m256i hi = _mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3));
+    __m256i lo = _mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3));
     mal0 = _mm256_max_epu16(pix0_1, pix0_2);
     mil0 = _mm256_min_epu16(pix0_1, pix0_2);
     mal1 = _mm256_max_epu16(pix2_0, pix2_1);
@@ -23835,8 +23888,8 @@ static void remove_grain_mode27_16(
     mil2 = _mm256_min_epu16(pix0_2, pix2_0);
     mal3 = _mm256_max_epu16(pix0_2, pix1_2);
     mil3 = _mm256_min_epu16(pix0_2, pix1_2);
-    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3)), hi);
+    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3)), lo);
     mal0 = _mm256_max_epu16(pix1_0, pix2_0);
     mil0 = _mm256_min_epu16(pix1_0, pix2_0);
     mal1 = _mm256_max_epu16(pix1_0, pix1_2);
@@ -23845,14 +23898,14 @@ static void remove_grain_mode27_16(
     mil2 = _mm256_min_epu16(pix1_2, pix2_2);
     mal3 = _mm256_max_epu16(pix0_0, pix1_0);
     mil3 = _mm256_min_epu16(pix0_0, pix1_0);
-    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3), lo);
-    __m256i temp = _mm256_max_epu16(_mm256_min_epu16(pix1_1, _mm256_max_epu16(hi, lo)), _mm256_min_epu16(hi, lo));
+    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3)), hi);
+    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3)), lo);
+    __m256i temp = simd_clamp_epu16(pix1_1, _mm256_min_epu16(hi, lo), _mm256_max_epu16(hi, lo));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
 static void remove_grain_mode27_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -23873,8 +23926,8 @@ static void remove_grain_mode27_32(
     __m256 mil2 = _mm256_min_ps(pix2_1, pix2_2);
     __m256 mal3 = _mm256_max_ps(pix0_1, pix2_1);
     __m256 mil3 = _mm256_min_ps(pix0_1, pix2_1);
-    __m256 hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3);
-    __m256 lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3);
+    __m256 hi = _mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3));
+    __m256 lo = _mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3));
     mal0 = _mm256_max_ps(pix0_1, pix0_2);
     mil0 = _mm256_min_ps(pix0_1, pix0_2);
     mal1 = _mm256_max_ps(pix2_0, pix2_1);
@@ -23883,8 +23936,8 @@ static void remove_grain_mode27_32(
     mil2 = _mm256_min_ps(pix0_2, pix2_0);
     mal3 = _mm256_max_ps(pix0_2, pix1_2);
     mil3 = _mm256_min_ps(pix0_2, pix1_2);
-    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3)), hi);
+    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3)), lo);
     mal0 = _mm256_max_ps(pix1_0, pix2_0);
     mil0 = _mm256_min_ps(pix1_0, pix2_0);
     mal1 = _mm256_max_ps(pix1_0, pix1_2);
@@ -23893,14 +23946,14 @@ static void remove_grain_mode27_32(
     mil2 = _mm256_min_ps(pix1_2, pix2_2);
     mal3 = _mm256_max_ps(pix0_0, pix1_0);
     mil3 = _mm256_min_ps(pix0_0, pix1_0);
-    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3), lo);
-    __m256 temp = _mm256_max_ps(_mm256_min_ps(pix1_1, _mm256_max_ps(hi, lo)), _mm256_min_ps(hi, lo));
+    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3)), hi);
+    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3)), lo);
+    __m256 temp = simd_clamp_ps(pix1_1, _mm256_min_ps(hi, lo), _mm256_max_ps(hi, lo));
     _mm256_storeu_ps(ptrd + x, temp);
 }
 
 static void remove_grain_mode28_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -23921,8 +23974,8 @@ static void remove_grain_mode28_8(
     __m256i mil2 = _mm256_min_epu8(pix0_2, pix1_2);
     __m256i mal3 = _mm256_max_epu8(pix1_2, pix2_2);
     __m256i mil3 = _mm256_min_epu8(pix1_2, pix2_2);
-    __m256i hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3);
-    __m256i lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3);
+    __m256i hi = _mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3));
+    __m256i lo = _mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3));
     mal0 = _mm256_max_epu8(pix2_1, pix2_2);
     mil0 = _mm256_min_epu8(pix2_1, pix2_2);
     mal1 = _mm256_max_epu8(pix2_0, pix2_1);
@@ -23931,8 +23984,8 @@ static void remove_grain_mode28_8(
     mil2 = _mm256_min_epu8(pix1_0, pix2_0);
     mal3 = _mm256_max_epu8(pix0_0, pix1_0);
     mil3 = _mm256_min_epu8(pix0_0, pix1_0);
-    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3)), hi);
+    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3)), lo);
     mal0 = _mm256_max_epu8(pix0_0, pix2_2);
     mil0 = _mm256_min_epu8(pix0_0, pix2_2);
     mal1 = _mm256_max_epu8(pix0_2, pix2_0);
@@ -23941,14 +23994,14 @@ static void remove_grain_mode28_8(
     mil2 = _mm256_min_epu8(pix0_1, pix2_1);
     mal3 = _mm256_max_epu8(pix1_0, pix1_2);
     mil3 = _mm256_min_epu8(pix1_0, pix1_2);
-    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3), lo);
-    __m256i temp = _mm256_max_epu8(_mm256_min_epu8(pix1_1, _mm256_max_epu8(hi, lo)), _mm256_min_epu8(hi, lo));
+    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3)), hi);
+    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3)), lo);
+    __m256i temp = simd_clamp_epu8(pix1_1, _mm256_min_epu8(hi, lo), _mm256_max_epu8(hi, lo));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
 static void remove_grain_mode28_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -23969,8 +24022,8 @@ static void remove_grain_mode28_16(
     __m256i mil2 = _mm256_min_epu16(pix0_2, pix1_2);
     __m256i mal3 = _mm256_max_epu16(pix1_2, pix2_2);
     __m256i mil3 = _mm256_min_epu16(pix1_2, pix2_2);
-    __m256i hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3);
-    __m256i lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3);
+    __m256i hi = _mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3));
+    __m256i lo = _mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3));
     mal0 = _mm256_max_epu16(pix2_1, pix2_2);
     mil0 = _mm256_min_epu16(pix2_1, pix2_2);
     mal1 = _mm256_max_epu16(pix2_0, pix2_1);
@@ -23979,8 +24032,8 @@ static void remove_grain_mode28_16(
     mil2 = _mm256_min_epu16(pix1_0, pix2_0);
     mal3 = _mm256_max_epu16(pix0_0, pix1_0);
     mil3 = _mm256_min_epu16(pix0_0, pix1_0);
-    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3)), hi);
+    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3)), lo);
     mal0 = _mm256_max_epu16(pix0_0, pix2_2);
     mil0 = _mm256_min_epu16(pix0_0, pix2_2);
     mal1 = _mm256_max_epu16(pix0_2, pix2_0);
@@ -23989,14 +24042,14 @@ static void remove_grain_mode28_16(
     mil2 = _mm256_min_epu16(pix0_1, pix2_1);
     mal3 = _mm256_max_epu16(pix1_0, pix1_2);
     mil3 = _mm256_min_epu16(pix1_0, pix1_2);
-    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3), lo);
-    __m256i temp = _mm256_max_epu16(_mm256_min_epu16(pix1_1, _mm256_max_epu16(hi, lo)), _mm256_min_epu16(hi, lo));
+    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3)), hi);
+    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3)), lo);
+    __m256i temp = simd_clamp_epu16(pix1_1, _mm256_min_epu16(hi, lo), _mm256_max_epu16(hi, lo));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
 static void remove_grain_mode28_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -24017,8 +24070,8 @@ static void remove_grain_mode28_32(
     __m256 mil2 = _mm256_min_ps(pix0_2, pix1_2);
     __m256 mal3 = _mm256_max_ps(pix1_2, pix2_2);
     __m256 mil3 = _mm256_min_ps(pix1_2, pix2_2);
-    __m256 hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3);
-    __m256 lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3);
+    __m256 hi = _mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3));
+    __m256 lo = _mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3));
     mal0 = _mm256_max_ps(pix2_1, pix2_2);
     mil0 = _mm256_min_ps(pix2_1, pix2_2);
     mal1 = _mm256_max_ps(pix2_0, pix2_1);
@@ -24027,8 +24080,8 @@ static void remove_grain_mode28_32(
     mil2 = _mm256_min_ps(pix1_0, pix2_0);
     mal3 = _mm256_max_ps(pix0_0, pix1_0);
     mil3 = _mm256_min_ps(pix0_0, pix1_0);
-    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3)), hi);
+    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3)), lo);
     mal0 = _mm256_max_ps(pix0_0, pix2_2);
     mil0 = _mm256_min_ps(pix0_0, pix2_2);
     mal1 = _mm256_max_ps(pix0_2, pix2_0);
@@ -24037,14 +24090,14 @@ static void remove_grain_mode28_32(
     mil2 = _mm256_min_ps(pix0_1, pix2_1);
     mal3 = _mm256_max_ps(pix1_0, pix1_2);
     mil3 = _mm256_min_ps(pix1_0, pix1_2);
-    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3), lo);
-    __m256 temp = _mm256_max_ps(_mm256_min_ps(pix1_1, _mm256_max_ps(hi, lo)), _mm256_min_ps(hi, lo));
+    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3)), hi);
+    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3)), lo);
+    __m256 temp = simd_clamp_ps(pix1_1, _mm256_min_ps(hi, lo), _mm256_max_ps(hi, lo));
     _mm256_storeu_ps(ptrd + x, temp);
 }
 
 static void remove_grain_mode29_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -24081,12 +24134,12 @@ static void remove_grain_mode29_8(
     lo = _mm256_max_epu8(_mm256_min_epu8(pix1_0, pix2_2), lo);
     hi = _mm256_min_epu8(_mm256_max_epu8(pix1_2, pix2_0), hi);
     lo = _mm256_max_epu8(_mm256_min_epu8(pix1_2, pix2_0), lo);
-    __m256i temp = _mm256_max_epu8(_mm256_min_epu8(pix1_1, _mm256_max_epu8(hi, lo)), _mm256_min_epu8(hi, lo));
+    __m256i temp = simd_clamp_epu8(pix1_1, _mm256_min_epu8(hi, lo), _mm256_max_epu8(hi, lo));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
 static void remove_grain_mode29_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -24123,12 +24176,12 @@ static void remove_grain_mode29_16(
     lo = _mm256_max_epu16(_mm256_min_epu16(pix1_0, pix2_2), lo);
     hi = _mm256_min_epu16(_mm256_max_epu16(pix1_2, pix2_0), hi);
     lo = _mm256_max_epu16(_mm256_min_epu16(pix1_2, pix2_0), lo);
-    __m256i temp = _mm256_max_epu16(_mm256_min_epu16(pix1_1, _mm256_max_epu16(hi, lo)), _mm256_min_epu16(hi, lo));
+    __m256i temp = simd_clamp_epu16(pix1_1, _mm256_min_epu16(hi, lo), _mm256_max_epu16(hi, lo));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
 static void remove_grain_mode29_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -24165,16 +24218,15 @@ static void remove_grain_mode29_32(
     lo = _mm256_max_ps(_mm256_min_ps(pix1_0, pix2_2), lo);
     hi = _mm256_min_ps(_mm256_max_ps(pix1_2, pix2_0), hi);
     lo = _mm256_max_ps(_mm256_min_ps(pix1_2, pix2_0), lo);
-    __m256 temp = _mm256_max_ps(_mm256_min_ps(pix1_1, _mm256_max_ps(hi, lo)), _mm256_min_ps(hi, lo));
+    __m256 temp = simd_clamp_ps(pix1_1, _mm256_min_ps(hi, lo), _mm256_max_ps(hi, lo));
     _mm256_storeu_ps(ptrd + x, temp);
 }
 
 static void remove_grain_mode30_8(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
-    __m256i mask = _mm256_set1_epi8(0x7F);
     __m256i pix0_0 = _mm256_loadu_si256((const __m256i*)(ptrs - stride + x - 1));
     __m256i pix0_1 = _mm256_loadu_si256((const __m256i*)(ptrs - stride + x));
     __m256i pix0_2 = _mm256_loadu_si256((const __m256i*)(ptrs - stride + x + 1));
@@ -24192,18 +24244,20 @@ static void remove_grain_mode30_8(
     __m256i mil2 = _mm256_min_epu8(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu8(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu8(pix1_0, pix1_2);
-    __m256i hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3);
-    __m256i lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3);
-    __m256i mind = _mm256_min_epu8(_mm256_subs_epu8(mal0, mil0), _mm256_subs_epu8(mal1, mil1));
-    mind = _mm256_min_epu8(_mm256_min_epu8(mind, _mm256_subs_epu8(mal2, mil2)), _mm256_subs_epu8(mal3, mil3));
-    __m256i temp = _mm256_and_si256(_mm256_srli_epi16(mind, 1), mask);
+    __m256i hi = _mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3));
+    __m256i lo = _mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3));
+    __m256i mind = _mm256_min_epu8(
+        _mm256_min_epu8(_mm256_subs_epu8(mal0, mil0), _mm256_subs_epu8(mal1, mil1)),
+        _mm256_min_epu8(_mm256_subs_epu8(mal2, mil2), _mm256_subs_epu8(mal3, mil3))
+    );
+    __m256i temp = simd_srli_epi8(mind, 1);
     hi = _mm256_subs_epu8(hi, temp);
     lo = _mm256_adds_epu8(lo, _mm256_subs_epu8(mind, temp));
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu8(_mm256_min_epu8(pix1_1, lo), hi));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu8(pix1_1, hi, lo));
 }
 
 static void remove_grain_mode30_16(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -24224,18 +24278,20 @@ static void remove_grain_mode30_16(
     __m256i mil2 = _mm256_min_epu16(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu16(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu16(pix1_0, pix1_2);
-    __m256i hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3);
-    __m256i lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3);
-    __m256i mind = _mm256_min_epu16(_mm256_subs_epu16(mal0, mil0), _mm256_subs_epu16(mal1, mil1));
-    mind = _mm256_min_epu16(_mm256_min_epu16(mind, _mm256_subs_epu16(mal2, mil2)), _mm256_subs_epu16(mal3, mil3));
+    __m256i hi = _mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3));
+    __m256i lo = _mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3));
+    __m256i mind = _mm256_min_epu16(
+        _mm256_min_epu16(_mm256_subs_epu16(mal0, mil0), _mm256_subs_epu16(mal1, mil1)),
+        _mm256_min_epu16(_mm256_subs_epu16(mal2, mil2), _mm256_subs_epu16(mal3, mil3))
+    );
     __m256i temp = _mm256_srli_epi16(mind, 1);
     hi = _mm256_subs_epu16(hi, temp);
     lo = _mm256_adds_epu16(lo, _mm256_subs_epu16(mind, temp));
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu16(_mm256_min_epu16(pix1_1, lo), hi));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu16(pix1_1, hi, lo));
 }
 
 static void remove_grain_mode30_32(
-    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x
+    const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, ptrdiff_t stride, int x, int ctx UNUSED
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -24256,19 +24312,21 @@ static void remove_grain_mode30_32(
     __m256 mil2 = _mm256_min_ps(pix0_2, pix2_0);
     __m256 mal3 = _mm256_max_ps(pix1_0, pix1_2);
     __m256 mil3 = _mm256_min_ps(pix1_0, pix1_2);
-    __m256 hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3);
-    __m256 lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3);
-    __m256 mind = _mm256_min_ps(_mm256_sub_ps(mal0, mil0), _mm256_sub_ps(mal1, mil1));
-    mind = _mm256_min_ps(_mm256_min_ps(mind, _mm256_sub_ps(mal2, mil2)), _mm256_sub_ps(mal3, mil3));
+    __m256 hi = _mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3));
+    __m256 lo = _mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3));
+    __m256 mind = _mm256_min_ps(
+        _mm256_min_ps(_mm256_sub_ps(mal0, mil0), _mm256_sub_ps(mal1, mil1)),
+        _mm256_min_ps(_mm256_sub_ps(mal2, mil2), _mm256_sub_ps(mal3, mil3))
+    );
     __m256 temp = _mm256_div_ps(mind, _mm256_set1_ps(2.0F));
     hi = _mm256_sub_ps(hi, temp);
-    lo = _mm256_add_ps(lo, temp);
-    _mm256_storeu_ps(ptrd + x, _mm256_max_ps(_mm256_min_ps(pix1_1, lo), hi));
+    lo = _mm256_add_ps(lo, _mm256_sub_ps(mind, temp));
+    _mm256_storeu_ps(ptrd + x, simd_clamp_ps(pix1_1, hi, lo));
 }
 
 static void remove_grain_std_8(
     remove_grain_mode_func mode, const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp,
-    int src_w, int src_h, ptrdiff_t stride
+    int src_w, int src_h, ptrdiff_t stride, int ctx
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -24282,9 +24340,9 @@ static void remove_grain_std_8(
     ptrd += stride;
     for (int y = 1; y < src_h - 1; y++) {
         ptrd[0] = ptrs[0];
-        if (src_w != 34) mode(ptrs, ptrd, stride, 1);
-        for (int x = 32; x < mod32_w; x += 32) mode(ptrs, ptrd, stride, x);
-        if (tail != 1) mode(ptrs, ptrd, stride, src_w - 33);
+        if (src_w != 34) mode(ptrs, ptrd, stride, 1, ctx);
+        for (int x = 32; x < mod32_w; x += 32) mode(ptrs, ptrd, stride, x, ctx);
+        if (tail != 1) mode(ptrs, ptrd, stride, src_w - 33, ctx);
         ptrd[src_w - 1] = ptrs[src_w - 1];
         ptrs += stride;
         ptrd += stride;
@@ -24296,7 +24354,7 @@ static void remove_grain_std_8(
 
 static void remove_grain_std_16(
     remove_grain_mode_func mode, const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp,
-    int src_w, int src_h, ptrdiff_t stride
+    int src_w, int src_h, ptrdiff_t stride, int ctx
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -24310,9 +24368,9 @@ static void remove_grain_std_16(
     ptrd += stride;
     for (int y = 1; y < src_h - 1; y++) {
         ptrd[0] = ptrs[0];
-        if (src_w != 18) mode(ptrs, ptrd, stride, 1);
-        for (int x = 16; x < mod16_w; x += 16) mode(ptrs, ptrd, stride, x);
-        if (tail != 1) mode(ptrs, ptrd, stride, src_w - 17);
+        if (src_w != 18) mode(ptrs, ptrd, stride, 1, ctx);
+        for (int x = 16; x < mod16_w; x += 16) mode(ptrs, ptrd, stride, x, ctx);
+        if (tail != 1) mode(ptrs, ptrd, stride, src_w - 17, ctx);
         ptrd[src_w - 1] = ptrs[src_w - 1];
         ptrs += stride;
         ptrd += stride;
@@ -24324,7 +24382,7 @@ static void remove_grain_std_16(
 
 static void remove_grain_std_32(
     remove_grain_mode_func mode, const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp,
-    int src_w, int src_h, ptrdiff_t stride
+    int src_w, int src_h, ptrdiff_t stride, int ctx
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -24338,9 +24396,9 @@ static void remove_grain_std_32(
     ptrd += stride;
     for (int y = 1; y < src_h - 1; y++) {
         ptrd[0] = ptrs[0];
-        if (src_w != 10) mode(ptrs, ptrd, stride, 1);
-        for (int x = 8; x < mod8_w; x += 8) mode(ptrs, ptrd, stride, x);
-        if (tail != 1) mode(ptrs, ptrd, stride, src_w - 9);
+        if (src_w != 10) mode(ptrs, ptrd, stride, 1, ctx);
+        for (int x = 8; x < mod8_w; x += 8) mode(ptrs, ptrd, stride, x, ctx);
+        if (tail != 1) mode(ptrs, ptrd, stride, src_w - 9, ctx);
         ptrd[src_w - 1] = ptrs[src_w - 1];
         ptrs += stride;
         ptrd += stride;
@@ -24352,7 +24410,7 @@ static void remove_grain_std_32(
 
 static void remove_grain_even_8(
     remove_grain_mode_func mode, const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp,
-    int src_w, int src_h, ptrdiff_t stride
+    int src_w, int src_h, ptrdiff_t stride, int ctx
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -24371,9 +24429,9 @@ static void remove_grain_even_8(
             }
         } else {
             ptrd[0] = ptrs[0];
-            if (src_w != 34) mode(ptrs, ptrd, stride, 1);
-            for (int x = 32; x < mod32_w; x += 32) mode(ptrs, ptrd, stride, x);
-            if (tail != 1) mode(ptrs, ptrd, stride, src_w - 33);
+            if (src_w != 34) mode(ptrs, ptrd, stride, 1, ctx);
+            for (int x = 32; x < mod32_w; x += 32) mode(ptrs, ptrd, stride, x, ctx);
+            if (tail != 1) mode(ptrs, ptrd, stride, src_w - 33, ctx);
             ptrd[src_w - 1] = ptrs[src_w - 1];
         }
         ptrs += stride;
@@ -24386,7 +24444,7 @@ static void remove_grain_even_8(
 
 static void remove_grain_even_16(
     remove_grain_mode_func mode, const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp,
-    int src_w, int src_h, ptrdiff_t stride
+    int src_w, int src_h, ptrdiff_t stride, int ctx
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -24405,9 +24463,9 @@ static void remove_grain_even_16(
             }
         } else {
             ptrd[0] = ptrs[0];
-            if (src_w != 18) mode(ptrs, ptrd, stride, 1);
-            for (int x = 16; x < mod16_w; x += 16) mode(ptrs, ptrd, stride, x);
-            if (tail != 1) mode(ptrs, ptrd, stride, src_w - 17);
+            if (src_w != 18) mode(ptrs, ptrd, stride, 1, ctx);
+            for (int x = 16; x < mod16_w; x += 16) mode(ptrs, ptrd, stride, x, ctx);
+            if (tail != 1) mode(ptrs, ptrd, stride, src_w - 17, ctx);
             ptrd[src_w - 1] = ptrs[src_w - 1];
         }
         ptrs += stride;
@@ -24420,7 +24478,7 @@ static void remove_grain_even_16(
 
 static void remove_grain_even_32(
     remove_grain_mode_func mode, const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp,
-    int src_w, int src_h, ptrdiff_t stride
+    int src_w, int src_h, ptrdiff_t stride, int ctx
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -24439,9 +24497,9 @@ static void remove_grain_even_32(
             }
         } else {
             ptrd[0] = ptrs[0];
-            if (src_w != 10) mode(ptrs, ptrd, stride, 1);
-            for (int x = 8; x < mod8_w; x += 8) mode(ptrs, ptrd, stride, x);
-            if (tail != 1) mode(ptrs, ptrd, stride, src_w - 9);
+            if (src_w != 10) mode(ptrs, ptrd, stride, 1, ctx);
+            for (int x = 8; x < mod8_w; x += 8) mode(ptrs, ptrd, stride, x, ctx);
+            if (tail != 1) mode(ptrs, ptrd, stride, src_w - 9, ctx);
             ptrd[src_w - 1] = ptrs[src_w - 1];
         }
         ptrs += stride;
@@ -24454,7 +24512,7 @@ static void remove_grain_even_32(
 
 static void remove_grain_odd_8(
     remove_grain_mode_func mode, const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp,
-    int src_w, int src_h, ptrdiff_t stride
+    int src_w, int src_h, ptrdiff_t stride, int ctx
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
@@ -24469,9 +24527,9 @@ static void remove_grain_odd_8(
     for (int y = 1; y < src_h - 1; y++) {
         if (y & 1) {
             ptrd[0] = ptrs[0];
-            if (src_w != 34) mode(ptrs, ptrd, stride, 1);
-            for (int x = 32; x < mod32_w; x += 32) mode(ptrs, ptrd, stride, x);
-            if (tail != 1) mode(ptrs, ptrd, stride, src_w - 33);
+            if (src_w != 34) mode(ptrs, ptrd, stride, 1, ctx);
+            for (int x = 32; x < mod32_w; x += 32) mode(ptrs, ptrd, stride, x, ctx);
+            if (tail != 1) mode(ptrs, ptrd, stride, src_w - 33, ctx);
             ptrd[src_w - 1] = ptrs[src_w - 1];
         } else {
             for (int x = 0; x < src_w; x += 32) {
@@ -24488,7 +24546,7 @@ static void remove_grain_odd_8(
 
 static void remove_grain_odd_16(
     remove_grain_mode_func mode, const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp,
-    int src_w, int src_h, ptrdiff_t stride
+    int src_w, int src_h, ptrdiff_t stride, int ctx
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
@@ -24503,9 +24561,9 @@ static void remove_grain_odd_16(
     for (int y = 1; y < src_h - 1; y++) {
         if (y & 1) {
             ptrd[0] = ptrs[0];
-            if (src_w != 18) mode(ptrs, ptrd, stride, 1);
-            for (int x = 16; x < mod16_w; x += 16) mode(ptrs, ptrd, stride, x);
-            if (tail != 1) mode(ptrs, ptrd, stride, src_w - 17);
+            if (src_w != 18) mode(ptrs, ptrd, stride, 1, ctx);
+            for (int x = 16; x < mod16_w; x += 16) mode(ptrs, ptrd, stride, x, ctx);
+            if (tail != 1) mode(ptrs, ptrd, stride, src_w - 17, ctx);
             ptrd[src_w - 1] = ptrs[src_w - 1];
         } else {
             for (int x = 0; x < src_w; x += 16) {
@@ -24522,7 +24580,7 @@ static void remove_grain_odd_16(
 
 static void remove_grain_odd_32(
     remove_grain_mode_func mode, const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp,
-    int src_w, int src_h, ptrdiff_t stride
+    int src_w, int src_h, ptrdiff_t stride, int ctx
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -24537,9 +24595,9 @@ static void remove_grain_odd_32(
     for (int y = 1; y < src_h - 1; y++) {
         if (y & 1) {
             ptrd[0] = ptrs[0];
-            if (src_w != 10) mode(ptrs, ptrd, stride, 1);
-            for (int x = 8; x < mod8_w; x += 8) mode(ptrs, ptrd, stride, x);
-            if (tail != 1) mode(ptrs, ptrd, stride, src_w - 9);
+            if (src_w != 10) mode(ptrs, ptrd, stride, 1, ctx);
+            for (int x = 8; x < mod8_w; x += 8) mode(ptrs, ptrd, stride, x, ctx);
+            if (tail != 1) mode(ptrs, ptrd, stride, src_w - 9, ctx);
             ptrd[src_w - 1] = ptrs[src_w - 1];
         } else {
             for (int x = 0; x < src_w; x += 8) {
@@ -24582,7 +24640,8 @@ static const VSFrame* VS_CC RemoveGrainGetFrame(
                 void* dstp = (void*)vsapi->getWritePtr(dst, plane);
                 int src_w = vsapi->getFrameWidth(src, plane);
                 int src_h = vsapi->getFrameHeight(src, plane);
-                d->shell[plane](d->mode[plane], srcp, dstp, src_w, src_h, src_stride);
+                int ctx = (fi->sampleType == stInteger) ? fi->bitsPerSample : ((fi->colorFamily == cfYUV) ? plane : 0);
+                d->shell[plane](d->mode[plane], srcp, dstp, src_w, src_h, src_stride, ctx);
             }
         }
         
@@ -24615,9 +24674,10 @@ static void VS_CC RemoveGrainCreate(
         return;
     }
     
-    int mode[3] = {2, 2, 2};
+    int mode[3];
     for (int i = 0; i < 3; i++) {
-        mode[i] = (i < m) ? vsapi->mapGetIntSaturated(in, "mode", i, nullptr) : mode[std::max(0, i - 1)];
+        int temp = i ? mode[i - 1] : 2;
+        mode[i] = (i < m) ? vsapi->mapGetIntSaturated(in, "mode", i, nullptr) : temp;
         if (mode[i] < -1 || mode[i] > 30) {
             vsapi->mapSetError(out, "RemoveGrain: \"mode\" must be between -1 and 30");
             return;
@@ -24706,7 +24766,7 @@ static void VS_CC RemoveGrainCreate(
             case 9: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode09_32; break;
             case 10: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode10_32; break;
             case 11: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode11_32; break;
-            case 12: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode11_32; break;
+            case 12: d->shell[i] = remove_grain_std_32; d->mode[i] = remove_grain_mode12_32; break;
             case 13: d->shell[i] = remove_grain_even_32; d->mode[i] = remove_grain_mode13_32; break;
             case 14: d->shell[i] = remove_grain_odd_32; d->mode[i] = remove_grain_mode13_32; break;
             case 15: d->shell[i] = remove_grain_even_32; d->mode[i] = remove_grain_mode15_32; break;
@@ -24778,11 +24838,15 @@ static void repair_mode01_8(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
-    __m256i vmax = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(pix0_0, pix0_1), pix0_2), pix1_0), pix1_1);
-    vmax = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(vmax, pix1_2), pix2_0), pix2_1), pix2_2);
-    __m256i vmin = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(pix0_0, pix0_1), pix0_2), pix1_0), pix1_1);
-    vmin = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(vmin, pix1_2), pix2_0), pix2_1), pix2_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu8(_mm256_min_epu8(orig, vmax), vmin));
+    __m256i vmin = _mm256_min_epu8(_mm256_min_epu8(
+        _mm256_min_epu8(_mm256_min_epu8(pix0_0, pix0_1), _mm256_min_epu8(pix0_2, pix1_0)),
+        _mm256_min_epu8(_mm256_min_epu8(pix1_2, pix2_0), _mm256_min_epu8(pix2_1, pix2_2))
+    ), pix1_1);
+    __m256i vmax = _mm256_max_epu8(_mm256_max_epu8(
+        _mm256_max_epu8(_mm256_max_epu8(pix0_0, pix0_1), _mm256_max_epu8(pix0_2, pix1_0)),
+        _mm256_max_epu8(_mm256_max_epu8(pix1_2, pix2_0), _mm256_max_epu8(pix2_1, pix2_2))
+    ), pix1_1);
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu8(orig, vmin, vmax));
 }
 
 static void repair_mode01_16(
@@ -24801,11 +24865,15 @@ static void repair_mode01_16(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
-    __m256i vmax = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(pix0_0, pix0_1), pix0_2), pix1_0), pix1_1);
-    vmax = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(vmax, pix1_2), pix2_0), pix2_1), pix2_2);
-    __m256i vmin = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(pix0_0, pix0_1), pix0_2), pix1_0), pix1_1);
-    vmin = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(vmin, pix1_2), pix2_0), pix2_1), pix2_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu16(_mm256_min_epu16(orig, vmax), vmin));
+    __m256i vmin = _mm256_min_epu16(_mm256_min_epu16(
+        _mm256_min_epu16(_mm256_min_epu16(pix0_0, pix0_1), _mm256_min_epu16(pix0_2, pix1_0)),
+        _mm256_min_epu16(_mm256_min_epu16(pix1_2, pix2_0), _mm256_min_epu16(pix2_1, pix2_2))
+    ), pix1_1);
+    __m256i vmax = _mm256_max_epu16(_mm256_max_epu16(
+        _mm256_max_epu16(_mm256_max_epu16(pix0_0, pix0_1), _mm256_max_epu16(pix0_2, pix1_0)),
+        _mm256_max_epu16(_mm256_max_epu16(pix1_2, pix2_0), _mm256_max_epu16(pix2_1, pix2_2))
+    ), pix1_1);
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu16(orig, vmin, vmax));
 }
 
 static void repair_mode01_32(
@@ -24824,11 +24892,15 @@ static void repair_mode01_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs1 + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
-    __m256 vmax = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(_mm256_max_ps(pix0_0, pix0_1), pix0_2), pix1_0), pix1_1);
-    vmax = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(_mm256_max_ps(vmax, pix1_2), pix2_0), pix2_1), pix2_2);
-    __m256 vmin = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(pix0_0, pix0_1), pix0_2), pix1_0), pix1_1);
-    vmin = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(vmin, pix1_2), pix2_0), pix2_1), pix2_2);
-    _mm256_storeu_ps(ptrd + x, _mm256_max_ps(_mm256_min_ps(orig, vmax), vmin));
+    __m256 vmin = _mm256_min_ps(_mm256_min_ps(
+        _mm256_min_ps(_mm256_min_ps(pix0_0, pix0_1), _mm256_min_ps(pix0_2, pix1_0)),
+        _mm256_min_ps(_mm256_min_ps(pix1_2, pix2_0), _mm256_min_ps(pix2_1, pix2_2))
+    ), pix1_1);
+    __m256 vmax = _mm256_max_ps(_mm256_max_ps(
+        _mm256_max_ps(_mm256_max_ps(pix0_0, pix0_1), _mm256_max_ps(pix0_2, pix1_0)),
+        _mm256_max_ps(_mm256_max_ps(pix1_2, pix2_0), _mm256_max_ps(pix2_1, pix2_2))
+    ), pix1_1);
+    _mm256_storeu_ps(ptrd + x, simd_clamp_ps(orig, vmin, vmax));
 }
 
 static void repair_mode02_8(
@@ -24848,7 +24920,7 @@ static void repair_mode02_8(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
     SIMD_SORT9_EPU8(pix0_0, pix0_1, pix0_2, pix1_0, pix1_1, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu8(_mm256_min_epu8(orig, pix2_1), pix0_1));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu8(orig, pix0_1, pix2_1));
 }
 
 static void repair_mode02_16(
@@ -24868,7 +24940,7 @@ static void repair_mode02_16(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
     SIMD_SORT9_EPU16(pix0_0, pix0_1, pix0_2, pix1_0, pix1_1, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu16(_mm256_min_epu16(orig, pix2_1), pix0_1));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu16(orig, pix0_1, pix2_1));
 }
 
 static void repair_mode02_32(
@@ -24888,7 +24960,7 @@ static void repair_mode02_32(
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
     SIMD_SORT9_PS(pix0_0, pix0_1, pix0_2, pix1_0, pix1_1, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_ps(ptrd + x, _mm256_max_ps(_mm256_min_ps(orig, pix2_1), pix0_1));
+    _mm256_storeu_ps(ptrd + x, simd_clamp_ps(orig, pix0_1, pix2_1));
 }
 
 static void repair_mode03_8(
@@ -24908,7 +24980,7 @@ static void repair_mode03_8(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
     SIMD_SORT9_EPU8(pix0_0, pix0_1, pix0_2, pix1_0, pix1_1, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu8(_mm256_min_epu8(orig, pix2_0), pix0_2));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu8(orig, pix0_2, pix2_0));
 }
 
 static void repair_mode03_16(
@@ -24928,7 +25000,7 @@ static void repair_mode03_16(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
     SIMD_SORT9_EPU16(pix0_0, pix0_1, pix0_2, pix1_0, pix1_1, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu16(_mm256_min_epu16(orig, pix2_0), pix0_2));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu16(orig, pix0_2, pix2_0));
 }
 
 static void repair_mode03_32(
@@ -24948,7 +25020,7 @@ static void repair_mode03_32(
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
     SIMD_SORT9_PS(pix0_0, pix0_1, pix0_2, pix1_0, pix1_1, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_ps(ptrd + x, _mm256_max_ps(_mm256_min_ps(orig, pix2_0), pix0_2));
+    _mm256_storeu_ps(ptrd + x, simd_clamp_ps(orig, pix0_2, pix2_0));
 }
 
 static void repair_mode04_8(
@@ -24968,7 +25040,7 @@ static void repair_mode04_8(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
     SIMD_SORT9_EPU8(pix0_0, pix0_1, pix0_2, pix1_0, pix1_1, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu8(_mm256_min_epu8(orig, pix1_2), pix1_0));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu8(orig, pix1_0, pix1_2));
 }
 
 static void repair_mode04_16(
@@ -24988,7 +25060,7 @@ static void repair_mode04_16(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
     SIMD_SORT9_EPU16(pix0_0, pix0_1, pix0_2, pix1_0, pix1_1, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu16(_mm256_min_epu16(orig, pix1_2), pix1_0));
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu16(orig, pix1_0, pix1_2));
 }
 
 static void repair_mode04_32(
@@ -25008,7 +25080,7 @@ static void repair_mode04_32(
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
     SIMD_SORT9_PS(pix0_0, pix0_1, pix0_2, pix1_0, pix1_1, pix1_2, pix2_0, pix2_1, pix2_2);
-    _mm256_storeu_ps(ptrd + x, _mm256_max_ps(_mm256_min_ps(orig, pix1_2), pix1_0));
+    _mm256_storeu_ps(ptrd + x, simd_clamp_ps(orig, pix1_0, pix1_2));
 }
 
 static void repair_mode05_8(
@@ -25035,15 +25107,15 @@ static void repair_mode05_8(
     __m256i mil2 = _mm256_min_epu8(_mm256_min_epu8(pix0_2, pix2_0), pix1_1);
     __m256i mal3 = _mm256_max_epu8(_mm256_max_epu8(pix1_0, pix1_2), pix1_1);
     __m256i mil3 = _mm256_min_epu8(_mm256_min_epu8(pix1_0, pix1_2), pix1_1);
-    __m256i c0 = _mm256_max_epu8(_mm256_min_epu8(orig, mal0), mil0);
-    __m256i c1 = _mm256_max_epu8(_mm256_min_epu8(orig, mal1), mil1);
-    __m256i c2 = _mm256_max_epu8(_mm256_min_epu8(orig, mal2), mil2);
-    __m256i c3 = _mm256_max_epu8(_mm256_min_epu8(orig, mal3), mil3);
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu8(orig, c0), _mm256_subs_epu8(c0, orig));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu8(orig, c1), _mm256_subs_epu8(c1, orig));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu8(orig, c2), _mm256_subs_epu8(c2, orig));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu8(orig, c3), _mm256_subs_epu8(c3, orig));
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
+    __m256i c0 = simd_clamp_epu8(orig, mil0, mal0);
+    __m256i c1 = simd_clamp_epu8(orig, mil1, mal1);
+    __m256i c2 = simd_clamp_epu8(orig, mil2, mal2);
+    __m256i c3 = simd_clamp_epu8(orig, mil3, mal3);
+    __m256i d0 = simd_abs_diff_epu8(orig, c0);
+    __m256i d1 = simd_abs_diff_epu8(orig, c1);
+    __m256i d2 = simd_abs_diff_epu8(orig, c2);
+    __m256i d3 = simd_abs_diff_epu8(orig, c3);
+    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3));
     __m256i temp = _mm256_blendv_epi8(c0, c2, _mm256_cmpeq_epi8(mind, d2));
     temp = _mm256_blendv_epi8(temp, c1, _mm256_cmpeq_epi8(mind, d1));
     temp = _mm256_blendv_epi8(temp, c3, _mm256_cmpeq_epi8(mind, d3));
@@ -25074,15 +25146,15 @@ static void repair_mode05_16(
     __m256i mil2 = _mm256_min_epu16(_mm256_min_epu16(pix0_2, pix2_0), pix1_1);
     __m256i mal3 = _mm256_max_epu16(_mm256_max_epu16(pix1_0, pix1_2), pix1_1);
     __m256i mil3 = _mm256_min_epu16(_mm256_min_epu16(pix1_0, pix1_2), pix1_1);
-    __m256i c0 = _mm256_max_epu16(_mm256_min_epu16(orig, mal0), mil0);
-    __m256i c1 = _mm256_max_epu16(_mm256_min_epu16(orig, mal1), mil1);
-    __m256i c2 = _mm256_max_epu16(_mm256_min_epu16(orig, mal2), mil2);
-    __m256i c3 = _mm256_max_epu16(_mm256_min_epu16(orig, mal3), mil3);
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu16(orig, c0), _mm256_subs_epu16(c0, orig));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu16(orig, c1), _mm256_subs_epu16(c1, orig));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu16(orig, c2), _mm256_subs_epu16(c2, orig));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu16(orig, c3), _mm256_subs_epu16(c3, orig));
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
+    __m256i c0 = simd_clamp_epu16(orig, mil0, mal0);
+    __m256i c1 = simd_clamp_epu16(orig, mil1, mal1);
+    __m256i c2 = simd_clamp_epu16(orig, mil2, mal2);
+    __m256i c3 = simd_clamp_epu16(orig, mil3, mal3);
+    __m256i d0 = simd_abs_diff_epu16(orig, c0);
+    __m256i d1 = simd_abs_diff_epu16(orig, c1);
+    __m256i d2 = simd_abs_diff_epu16(orig, c2);
+    __m256i d3 = simd_abs_diff_epu16(orig, c3);
+    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3));
     __m256i temp = _mm256_blendv_epi8(c0, c2, _mm256_cmpeq_epi16(mind, d2));
     temp = _mm256_blendv_epi8(temp, c1, _mm256_cmpeq_epi16(mind, d1));
     temp = _mm256_blendv_epi8(temp, c3, _mm256_cmpeq_epi16(mind, d3));
@@ -25113,15 +25185,15 @@ static void repair_mode05_32(
     __m256 mil2 = _mm256_min_ps(_mm256_min_ps(pix0_2, pix2_0), pix1_1);
     __m256 mal3 = _mm256_max_ps(_mm256_max_ps(pix1_0, pix1_2), pix1_1);
     __m256 mil3 = _mm256_min_ps(_mm256_min_ps(pix1_0, pix1_2), pix1_1);
-    __m256 c0 = _mm256_max_ps(_mm256_min_ps(orig, mal0), mil0);
-    __m256 c1 = _mm256_max_ps(_mm256_min_ps(orig, mal1), mil1);
-    __m256 c2 = _mm256_max_ps(_mm256_min_ps(orig, mal2), mil2);
-    __m256 c3 = _mm256_max_ps(_mm256_min_ps(orig, mal3), mil3);
-    __m256 d0 = simd_abs_ps(_mm256_sub_ps(orig, c0));
-    __m256 d1 = simd_abs_ps(_mm256_sub_ps(orig, c1));
-    __m256 d2 = simd_abs_ps(_mm256_sub_ps(orig, c2));
-    __m256 d3 = simd_abs_ps(_mm256_sub_ps(orig, c3));
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
+    __m256 c0 = simd_clamp_ps(orig, mil0, mal0);
+    __m256 c1 = simd_clamp_ps(orig, mil1, mal1);
+    __m256 c2 = simd_clamp_ps(orig, mil2, mal2);
+    __m256 c3 = simd_clamp_ps(orig, mil3, mal3);
+    __m256 d0 = simd_abs_diff_ps(orig, c0);
+    __m256 d1 = simd_abs_diff_ps(orig, c1);
+    __m256 d2 = simd_abs_diff_ps(orig, c2);
+    __m256 d3 = simd_abs_diff_ps(orig, c3);
+    __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3));
     __m256 temp = _mm256_blendv_ps(c0, c2, _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c1, _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c3, _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
@@ -25152,19 +25224,19 @@ static void repair_mode06_8(
     __m256i mil2 = _mm256_min_epu8(_mm256_min_epu8(pix0_2, pix2_0), pix1_1);
     __m256i mal3 = _mm256_max_epu8(_mm256_max_epu8(pix1_0, pix1_2), pix1_1);
     __m256i mil3 = _mm256_min_epu8(_mm256_min_epu8(pix1_0, pix1_2), pix1_1);
-    __m256i c0 = _mm256_max_epu8(_mm256_min_epu8(orig, mal0), mil0);
-    __m256i c1 = _mm256_max_epu8(_mm256_min_epu8(orig, mal1), mil1);
-    __m256i c2 = _mm256_max_epu8(_mm256_min_epu8(orig, mal2), mil2);
-    __m256i c3 = _mm256_max_epu8(_mm256_min_epu8(orig, mal3), mil3);
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu8(orig, c0), _mm256_subs_epu8(c0, orig));
+    __m256i c0 = simd_clamp_epu8(orig, mil0, mal0);
+    __m256i c1 = simd_clamp_epu8(orig, mil1, mal1);
+    __m256i c2 = simd_clamp_epu8(orig, mil2, mal2);
+    __m256i c3 = simd_clamp_epu8(orig, mil3, mal3);
+    __m256i d0 = simd_abs_diff_epu8(orig, c0);
+    __m256i d1 = simd_abs_diff_epu8(orig, c1);
+    __m256i d2 = simd_abs_diff_epu8(orig, c2);
+    __m256i d3 = simd_abs_diff_epu8(orig, c3);
     d0 = _mm256_adds_epu8(_mm256_adds_epu8(d0, d0), _mm256_subs_epu8(mal0, mil0));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu8(orig, c1), _mm256_subs_epu8(c1, orig));
     d1 = _mm256_adds_epu8(_mm256_adds_epu8(d1, d1), _mm256_subs_epu8(mal1, mil1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu8(orig, c2), _mm256_subs_epu8(c2, orig));
     d2 = _mm256_adds_epu8(_mm256_adds_epu8(d2, d2), _mm256_subs_epu8(mal2, mil2));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu8(orig, c3), _mm256_subs_epu8(c3, orig));
     d3 = _mm256_adds_epu8(_mm256_adds_epu8(d3, d3), _mm256_subs_epu8(mal3, mil3));
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
+    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3));
     __m256i temp = _mm256_blendv_epi8(c0, c2, _mm256_cmpeq_epi8(mind, d2));
     temp = _mm256_blendv_epi8(temp, c1, _mm256_cmpeq_epi8(mind, d1));
     temp = _mm256_blendv_epi8(temp, c3, _mm256_cmpeq_epi8(mind, d3));
@@ -25195,19 +25267,19 @@ static void repair_mode06_16(
     __m256i mil2 = _mm256_min_epu16(_mm256_min_epu16(pix0_2, pix2_0), pix1_1);
     __m256i mal3 = _mm256_max_epu16(_mm256_max_epu16(pix1_0, pix1_2), pix1_1);
     __m256i mil3 = _mm256_min_epu16(_mm256_min_epu16(pix1_0, pix1_2), pix1_1);
-    __m256i c0 = _mm256_max_epu16(_mm256_min_epu16(orig, mal0), mil0);
-    __m256i c1 = _mm256_max_epu16(_mm256_min_epu16(orig, mal1), mil1);
-    __m256i c2 = _mm256_max_epu16(_mm256_min_epu16(orig, mal2), mil2);
-    __m256i c3 = _mm256_max_epu16(_mm256_min_epu16(orig, mal3), mil3);
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu16(orig, c0), _mm256_subs_epu16(c0, orig));
+    __m256i c0 = simd_clamp_epu16(orig, mil0, mal0);
+    __m256i c1 = simd_clamp_epu16(orig, mil1, mal1);
+    __m256i c2 = simd_clamp_epu16(orig, mil2, mal2);
+    __m256i c3 = simd_clamp_epu16(orig, mil3, mal3);
+    __m256i d0 = simd_abs_diff_epu16(orig, c0);
+    __m256i d1 = simd_abs_diff_epu16(orig, c1);
+    __m256i d2 = simd_abs_diff_epu16(orig, c2);
+    __m256i d3 = simd_abs_diff_epu16(orig, c3);
     d0 = _mm256_adds_epu16(_mm256_adds_epu16(d0, d0), _mm256_subs_epu16(mal0, mil0));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu16(orig, c1), _mm256_subs_epu16(c1, orig));
     d1 = _mm256_adds_epu16(_mm256_adds_epu16(d1, d1), _mm256_subs_epu16(mal1, mil1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu16(orig, c2), _mm256_subs_epu16(c2, orig));
     d2 = _mm256_adds_epu16(_mm256_adds_epu16(d2, d2), _mm256_subs_epu16(mal2, mil2));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu16(orig, c3), _mm256_subs_epu16(c3, orig));
     d3 = _mm256_adds_epu16(_mm256_adds_epu16(d3, d3), _mm256_subs_epu16(mal3, mil3));
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
+    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3));
     __m256i temp = _mm256_blendv_epi8(c0, c2, _mm256_cmpeq_epi16(mind, d2));
     temp = _mm256_blendv_epi8(temp, c1, _mm256_cmpeq_epi16(mind, d1));
     temp = _mm256_blendv_epi8(temp, c3, _mm256_cmpeq_epi16(mind, d3));
@@ -25238,19 +25310,19 @@ static void repair_mode06_32(
     __m256 mil2 = _mm256_min_ps(_mm256_min_ps(pix0_2, pix2_0), pix1_1);
     __m256 mal3 = _mm256_max_ps(_mm256_max_ps(pix1_0, pix1_2), pix1_1);
     __m256 mil3 = _mm256_min_ps(_mm256_min_ps(pix1_0, pix1_2), pix1_1);
-    __m256 c0 = _mm256_max_ps(_mm256_min_ps(orig, mal0), mil0);
-    __m256 c1 = _mm256_max_ps(_mm256_min_ps(orig, mal1), mil1);
-    __m256 c2 = _mm256_max_ps(_mm256_min_ps(orig, mal2), mil2);
-    __m256 c3 = _mm256_max_ps(_mm256_min_ps(orig, mal3), mil3);
-    __m256 d0 = simd_abs_ps(_mm256_sub_ps(orig, c0));
+    __m256 c0 = simd_clamp_ps(orig, mil0, mal0);
+    __m256 c1 = simd_clamp_ps(orig, mil1, mal1);
+    __m256 c2 = simd_clamp_ps(orig, mil2, mal2);
+    __m256 c3 = simd_clamp_ps(orig, mil3, mal3);
+    __m256 d0 = simd_abs_diff_ps(orig, c0);
+    __m256 d1 = simd_abs_diff_ps(orig, c1);
+    __m256 d2 = simd_abs_diff_ps(orig, c2);
+    __m256 d3 = simd_abs_diff_ps(orig, c3);
     d0 = _mm256_add_ps(_mm256_add_ps(d0, d0), _mm256_sub_ps(mal0, mil0));
-    __m256 d1 = simd_abs_ps(_mm256_sub_ps(orig, c1));
     d1 = _mm256_add_ps(_mm256_add_ps(d1, d1), _mm256_sub_ps(mal1, mil1));
-    __m256 d2 = simd_abs_ps(_mm256_sub_ps(orig, c2));
     d2 = _mm256_add_ps(_mm256_add_ps(d2, d2), _mm256_sub_ps(mal2, mil2));
-    __m256 d3 = simd_abs_ps(_mm256_sub_ps(orig, c3));
     d3 = _mm256_add_ps(_mm256_add_ps(d3, d3), _mm256_sub_ps(mal3, mil3));
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
+    __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3));
     __m256 temp = _mm256_blendv_ps(c0, c2, _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c1, _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c3, _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
@@ -25281,19 +25353,19 @@ static void repair_mode07_8(
     __m256i mil2 = _mm256_min_epu8(_mm256_min_epu8(pix0_2, pix2_0), pix1_1);
     __m256i mal3 = _mm256_max_epu8(_mm256_max_epu8(pix1_0, pix1_2), pix1_1);
     __m256i mil3 = _mm256_min_epu8(_mm256_min_epu8(pix1_0, pix1_2), pix1_1);
-    __m256i c0 = _mm256_max_epu8(_mm256_min_epu8(orig, mal0), mil0);
-    __m256i c1 = _mm256_max_epu8(_mm256_min_epu8(orig, mal1), mil1);
-    __m256i c2 = _mm256_max_epu8(_mm256_min_epu8(orig, mal2), mil2);
-    __m256i c3 = _mm256_max_epu8(_mm256_min_epu8(orig, mal3), mil3);
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu8(orig, c0), _mm256_subs_epu8(c0, orig));
+    __m256i c0 = simd_clamp_epu8(orig, mil0, mal0);
+    __m256i c1 = simd_clamp_epu8(orig, mil1, mal1);
+    __m256i c2 = simd_clamp_epu8(orig, mil2, mal2);
+    __m256i c3 = simd_clamp_epu8(orig, mil3, mal3);
+    __m256i d0 = simd_abs_diff_epu8(orig, c0);
+    __m256i d1 = simd_abs_diff_epu8(orig, c1);
+    __m256i d2 = simd_abs_diff_epu8(orig, c2);
+    __m256i d3 = simd_abs_diff_epu8(orig, c3);
     d0 = _mm256_adds_epu8(d0, _mm256_subs_epu8(mal0, mil0));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu8(orig, c1), _mm256_subs_epu8(c1, orig));
     d1 = _mm256_adds_epu8(d1, _mm256_subs_epu8(mal1, mil1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu8(orig, c2), _mm256_subs_epu8(c2, orig));
     d2 = _mm256_adds_epu8(d2, _mm256_subs_epu8(mal2, mil2));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu8(orig, c3), _mm256_subs_epu8(c3, orig));
     d3 = _mm256_adds_epu8(d3, _mm256_subs_epu8(mal3, mil3));
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
+    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3));
     __m256i temp = _mm256_blendv_epi8(c0, c2, _mm256_cmpeq_epi8(mind, d2));
     temp = _mm256_blendv_epi8(temp, c1, _mm256_cmpeq_epi8(mind, d1));
     temp = _mm256_blendv_epi8(temp, c3, _mm256_cmpeq_epi8(mind, d3));
@@ -25324,19 +25396,19 @@ static void repair_mode07_16(
     __m256i mil2 = _mm256_min_epu16(_mm256_min_epu16(pix0_2, pix2_0), pix1_1);
     __m256i mal3 = _mm256_max_epu16(_mm256_max_epu16(pix1_0, pix1_2), pix1_1);
     __m256i mil3 = _mm256_min_epu16(_mm256_min_epu16(pix1_0, pix1_2), pix1_1);
-    __m256i c0 = _mm256_max_epu16(_mm256_min_epu16(orig, mal0), mil0);
-    __m256i c1 = _mm256_max_epu16(_mm256_min_epu16(orig, mal1), mil1);
-    __m256i c2 = _mm256_max_epu16(_mm256_min_epu16(orig, mal2), mil2);
-    __m256i c3 = _mm256_max_epu16(_mm256_min_epu16(orig, mal3), mil3);
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu16(orig, c0), _mm256_subs_epu16(c0, orig));
+    __m256i c0 = simd_clamp_epu16(orig, mil0, mal0);
+    __m256i c1 = simd_clamp_epu16(orig, mil1, mal1);
+    __m256i c2 = simd_clamp_epu16(orig, mil2, mal2);
+    __m256i c3 = simd_clamp_epu16(orig, mil3, mal3);
+    __m256i d0 = simd_abs_diff_epu16(orig, c0);
+    __m256i d1 = simd_abs_diff_epu16(orig, c1);
+    __m256i d2 = simd_abs_diff_epu16(orig, c2);
+    __m256i d3 = simd_abs_diff_epu16(orig, c3);
     d0 = _mm256_adds_epu16(d0, _mm256_subs_epu16(mal0, mil0));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu16(orig, c1), _mm256_subs_epu16(c1, orig));
     d1 = _mm256_adds_epu16(d1, _mm256_subs_epu16(mal1, mil1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu16(orig, c2), _mm256_subs_epu16(c2, orig));
     d2 = _mm256_adds_epu16(d2, _mm256_subs_epu16(mal2, mil2));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu16(orig, c3), _mm256_subs_epu16(c3, orig));
     d3 = _mm256_adds_epu16(d3, _mm256_subs_epu16(mal3, mil3));
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
+    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3));
     __m256i temp = _mm256_blendv_epi8(c0, c2, _mm256_cmpeq_epi16(mind, d2));
     temp = _mm256_blendv_epi8(temp, c1, _mm256_cmpeq_epi16(mind, d1));
     temp = _mm256_blendv_epi8(temp, c3, _mm256_cmpeq_epi16(mind, d3));
@@ -25367,19 +25439,19 @@ static void repair_mode07_32(
     __m256 mil2 = _mm256_min_ps(_mm256_min_ps(pix0_2, pix2_0), pix1_1);
     __m256 mal3 = _mm256_max_ps(_mm256_max_ps(pix1_0, pix1_2), pix1_1);
     __m256 mil3 = _mm256_min_ps(_mm256_min_ps(pix1_0, pix1_2), pix1_1);
-    __m256 c0 = _mm256_max_ps(_mm256_min_ps(orig, mal0), mil0);
-    __m256 c1 = _mm256_max_ps(_mm256_min_ps(orig, mal1), mil1);
-    __m256 c2 = _mm256_max_ps(_mm256_min_ps(orig, mal2), mil2);
-    __m256 c3 = _mm256_max_ps(_mm256_min_ps(orig, mal3), mil3);
-    __m256 d0 = simd_abs_ps(_mm256_sub_ps(orig, c0));
+    __m256 c0 = simd_clamp_ps(orig, mil0, mal0);
+    __m256 c1 = simd_clamp_ps(orig, mil1, mal1);
+    __m256 c2 = simd_clamp_ps(orig, mil2, mal2);
+    __m256 c3 = simd_clamp_ps(orig, mil3, mal3);
+    __m256 d0 = simd_abs_diff_ps(orig, c0);
+    __m256 d1 = simd_abs_diff_ps(orig, c1);
+    __m256 d2 = simd_abs_diff_ps(orig, c2);
+    __m256 d3 = simd_abs_diff_ps(orig, c3);
     d0 = _mm256_add_ps(d0, _mm256_sub_ps(mal0, mil0));
-    __m256 d1 = simd_abs_ps(_mm256_sub_ps(orig, c1));
     d1 = _mm256_add_ps(d1, _mm256_sub_ps(mal1, mil1));
-    __m256 d2 = simd_abs_ps(_mm256_sub_ps(orig, c2));
     d2 = _mm256_add_ps(d2, _mm256_sub_ps(mal2, mil2));
-    __m256 d3 = simd_abs_ps(_mm256_sub_ps(orig, c3));
     d3 = _mm256_add_ps(d3, _mm256_sub_ps(mal3, mil3));
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
+    __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3));
     __m256 temp = _mm256_blendv_ps(c0, c2, _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c1, _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c3, _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
@@ -25410,19 +25482,19 @@ static void repair_mode08_8(
     __m256i mil2 = _mm256_min_epu8(_mm256_min_epu8(pix0_2, pix2_0), pix1_1);
     __m256i mal3 = _mm256_max_epu8(_mm256_max_epu8(pix1_0, pix1_2), pix1_1);
     __m256i mil3 = _mm256_min_epu8(_mm256_min_epu8(pix1_0, pix1_2), pix1_1);
-    __m256i c0 = _mm256_max_epu8(_mm256_min_epu8(orig, mal0), mil0);
-    __m256i c1 = _mm256_max_epu8(_mm256_min_epu8(orig, mal1), mil1);
-    __m256i c2 = _mm256_max_epu8(_mm256_min_epu8(orig, mal2), mil2);
-    __m256i c3 = _mm256_max_epu8(_mm256_min_epu8(orig, mal3), mil3);
+    __m256i c0 = simd_clamp_epu8(orig, mil0, mal0);
+    __m256i c1 = simd_clamp_epu8(orig, mil1, mal1);
+    __m256i c2 = simd_clamp_epu8(orig, mil2, mal2);
+    __m256i c3 = simd_clamp_epu8(orig, mil3, mal3);
     __m256i d0 = _mm256_subs_epu8(mal0, mil0);
-    d0 = _mm256_adds_epu8(_mm256_or_si256(_mm256_subs_epu8(orig, c0), _mm256_subs_epu8(c0, orig)), _mm256_adds_epu8(d0, d0));
     __m256i d1 = _mm256_subs_epu8(mal1, mil1);
-    d1 = _mm256_adds_epu8(_mm256_or_si256(_mm256_subs_epu8(orig, c1), _mm256_subs_epu8(c1, orig)), _mm256_adds_epu8(d1, d1));
     __m256i d2 = _mm256_subs_epu8(mal2, mil2);
-    d2 = _mm256_adds_epu8(_mm256_or_si256(_mm256_subs_epu8(orig, c2), _mm256_subs_epu8(c2, orig)), _mm256_adds_epu8(d2, d2));
     __m256i d3 = _mm256_subs_epu8(mal3, mil3);
-    d3 = _mm256_adds_epu8(_mm256_or_si256(_mm256_subs_epu8(orig, c3), _mm256_subs_epu8(c3, orig)), _mm256_adds_epu8(d3, d3));
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
+    d0 = _mm256_adds_epu8(simd_abs_diff_epu8(orig, c0), _mm256_adds_epu8(d0, d0));
+    d1 = _mm256_adds_epu8(simd_abs_diff_epu8(orig, c1), _mm256_adds_epu8(d1, d1));
+    d2 = _mm256_adds_epu8(simd_abs_diff_epu8(orig, c2), _mm256_adds_epu8(d2, d2));
+    d3 = _mm256_adds_epu8(simd_abs_diff_epu8(orig, c3), _mm256_adds_epu8(d3, d3));
+    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3));
     __m256i temp = _mm256_blendv_epi8(c0, c2, _mm256_cmpeq_epi8(mind, d2));
     temp = _mm256_blendv_epi8(temp, c1, _mm256_cmpeq_epi8(mind, d1));
     temp = _mm256_blendv_epi8(temp, c3, _mm256_cmpeq_epi8(mind, d3));
@@ -25453,19 +25525,19 @@ static void repair_mode08_16(
     __m256i mil2 = _mm256_min_epu16(_mm256_min_epu16(pix0_2, pix2_0), pix1_1);
     __m256i mal3 = _mm256_max_epu16(_mm256_max_epu16(pix1_0, pix1_2), pix1_1);
     __m256i mil3 = _mm256_min_epu16(_mm256_min_epu16(pix1_0, pix1_2), pix1_1);
-    __m256i c0 = _mm256_max_epu16(_mm256_min_epu16(orig, mal0), mil0);
-    __m256i c1 = _mm256_max_epu16(_mm256_min_epu16(orig, mal1), mil1);
-    __m256i c2 = _mm256_max_epu16(_mm256_min_epu16(orig, mal2), mil2);
-    __m256i c3 = _mm256_max_epu16(_mm256_min_epu16(orig, mal3), mil3);
+    __m256i c0 = simd_clamp_epu16(orig, mil0, mal0);
+    __m256i c1 = simd_clamp_epu16(orig, mil1, mal1);
+    __m256i c2 = simd_clamp_epu16(orig, mil2, mal2);
+    __m256i c3 = simd_clamp_epu16(orig, mil3, mal3);
     __m256i d0 = _mm256_subs_epu16(mal0, mil0);
-    d0 = _mm256_adds_epu16(_mm256_or_si256(_mm256_subs_epu16(orig, c0), _mm256_subs_epu16(c0, orig)), _mm256_adds_epu16(d0, d0));
     __m256i d1 = _mm256_subs_epu16(mal1, mil1);
-    d1 = _mm256_adds_epu16(_mm256_or_si256(_mm256_subs_epu16(orig, c1), _mm256_subs_epu16(c1, orig)), _mm256_adds_epu16(d1, d1));
     __m256i d2 = _mm256_subs_epu16(mal2, mil2);
-    d2 = _mm256_adds_epu16(_mm256_or_si256(_mm256_subs_epu16(orig, c2), _mm256_subs_epu16(c2, orig)), _mm256_adds_epu16(d2, d2));
     __m256i d3 = _mm256_subs_epu16(mal3, mil3);
-    d3 = _mm256_adds_epu16(_mm256_or_si256(_mm256_subs_epu16(orig, c3), _mm256_subs_epu16(c3, orig)), _mm256_adds_epu16(d3, d3));
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
+    d0 = _mm256_adds_epu16(simd_abs_diff_epu16(orig, c0), _mm256_adds_epu16(d0, d0));
+    d1 = _mm256_adds_epu16(simd_abs_diff_epu16(orig, c1), _mm256_adds_epu16(d1, d1));
+    d2 = _mm256_adds_epu16(simd_abs_diff_epu16(orig, c2), _mm256_adds_epu16(d2, d2));
+    d3 = _mm256_adds_epu16(simd_abs_diff_epu16(orig, c3), _mm256_adds_epu16(d3, d3));
+    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3));
     __m256i temp = _mm256_blendv_epi8(c0, c2, _mm256_cmpeq_epi16(mind, d2));
     temp = _mm256_blendv_epi8(temp, c1, _mm256_cmpeq_epi16(mind, d1));
     temp = _mm256_blendv_epi8(temp, c3, _mm256_cmpeq_epi16(mind, d3));
@@ -25496,19 +25568,19 @@ static void repair_mode08_32(
     __m256 mil2 = _mm256_min_ps(_mm256_min_ps(pix0_2, pix2_0), pix1_1);
     __m256 mal3 = _mm256_max_ps(_mm256_max_ps(pix1_0, pix1_2), pix1_1);
     __m256 mil3 = _mm256_min_ps(_mm256_min_ps(pix1_0, pix1_2), pix1_1);
-    __m256 c0 = _mm256_max_ps(_mm256_min_ps(orig, mal0), mil0);
-    __m256 c1 = _mm256_max_ps(_mm256_min_ps(orig, mal1), mil1);
-    __m256 c2 = _mm256_max_ps(_mm256_min_ps(orig, mal2), mil2);
-    __m256 c3 = _mm256_max_ps(_mm256_min_ps(orig, mal3), mil3);
+    __m256 c0 = simd_clamp_ps(orig, mil0, mal0);
+    __m256 c1 = simd_clamp_ps(orig, mil1, mal1);
+    __m256 c2 = simd_clamp_ps(orig, mil2, mal2);
+    __m256 c3 = simd_clamp_ps(orig, mil3, mal3);
     __m256 d0 = _mm256_sub_ps(mal0, mil0);
-    d0 = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(orig, c0)), _mm256_add_ps(d0, d0));
     __m256 d1 = _mm256_sub_ps(mal1, mil1);
-    d1 = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(orig, c1)), _mm256_add_ps(d1, d1));
     __m256 d2 = _mm256_sub_ps(mal2, mil2);
-    d2 = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(orig, c2)), _mm256_add_ps(d2, d2));
     __m256 d3 = _mm256_sub_ps(mal3, mil3);
-    d3 = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(orig, c3)), _mm256_add_ps(d3, d3));
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
+    d0 = _mm256_add_ps(simd_abs_diff_ps(orig, c0), _mm256_add_ps(d0, d0));
+    d1 = _mm256_add_ps(simd_abs_diff_ps(orig, c1), _mm256_add_ps(d1, d1));
+    d2 = _mm256_add_ps(simd_abs_diff_ps(orig, c2), _mm256_add_ps(d2, d2));
+    d3 = _mm256_add_ps(simd_abs_diff_ps(orig, c3), _mm256_add_ps(d3, d3));
+    __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3));
     __m256 temp = _mm256_blendv_ps(c0, c2, _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c1, _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, c3, _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
@@ -25543,11 +25615,11 @@ static void repair_mode09_8(
     __m256i d1 = _mm256_subs_epu8(mal1, mil1);
     __m256i d2 = _mm256_subs_epu8(mal2, mil2);
     __m256i d3 = _mm256_subs_epu8(mal3, mil3);
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
-    __m256i temp = _mm256_max_epu8(_mm256_min_epu8(orig, mal0), mil0);
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(orig, mal2), mil2), _mm256_cmpeq_epi8(mind, d2));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(orig, mal1), mil1), _mm256_cmpeq_epi8(mind, d1));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(orig, mal3), mil3), _mm256_cmpeq_epi8(mind, d3));
+    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3));
+    __m256i temp = simd_clamp_epu8(orig, mil0, mal0);
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(orig, mil2, mal2), _mm256_cmpeq_epi8(mind, d2));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(orig, mil1, mal1), _mm256_cmpeq_epi8(mind, d1));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(orig, mil3, mal3), _mm256_cmpeq_epi8(mind, d3));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
@@ -25579,11 +25651,11 @@ static void repair_mode09_16(
     __m256i d1 = _mm256_subs_epu16(mal1, mil1);
     __m256i d2 = _mm256_subs_epu16(mal2, mil2);
     __m256i d3 = _mm256_subs_epu16(mal3, mil3);
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
-    __m256i temp = _mm256_max_epu16(_mm256_min_epu16(orig, mal0), mil0);
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(orig, mal2), mil2), _mm256_cmpeq_epi16(mind, d2));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(orig, mal1), mil1), _mm256_cmpeq_epi16(mind, d1));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(orig, mal3), mil3), _mm256_cmpeq_epi16(mind, d3));
+    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3));
+    __m256i temp = simd_clamp_epu16(orig, mil0, mal0);
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(orig, mil2, mal2), _mm256_cmpeq_epi16(mind, d2));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(orig, mil1, mal1), _mm256_cmpeq_epi16(mind, d1));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(orig, mil3, mal3), _mm256_cmpeq_epi16(mind, d3));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
@@ -25615,11 +25687,11 @@ static void repair_mode09_32(
     __m256 d1 = _mm256_sub_ps(mal1, mil1);
     __m256 d2 = _mm256_sub_ps(mal2, mil2);
     __m256 d3 = _mm256_sub_ps(mal3, mil3);
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
-    __m256 temp = _mm256_max_ps(_mm256_min_ps(orig, mal0), mil0);
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(orig, mal2), mil2), _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(orig, mal1), mil1), _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(orig, mal3), mil3), _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
+    __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3));
+    __m256 temp = simd_clamp_ps(orig, mil0, mal0);
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(orig, mil2, mal2), _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(orig, mil1, mal1), _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(orig, mil3, mal3), _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
     _mm256_storeu_ps(ptrd + x, temp);
 }
 
@@ -25639,17 +25711,19 @@ static void repair_mode10_8(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu8(orig, pix0_0), _mm256_subs_epu8(pix0_0, orig));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu8(orig, pix0_1), _mm256_subs_epu8(pix0_1, orig));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu8(orig, pix0_2), _mm256_subs_epu8(pix0_2, orig));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu8(orig, pix1_0), _mm256_subs_epu8(pix1_0, orig));
-    __m256i d4 = _mm256_or_si256(_mm256_subs_epu8(orig, pix1_2), _mm256_subs_epu8(pix1_2, orig));
-    __m256i d5 = _mm256_or_si256(_mm256_subs_epu8(orig, pix2_0), _mm256_subs_epu8(pix2_0, orig));
-    __m256i d6 = _mm256_or_si256(_mm256_subs_epu8(orig, pix2_1), _mm256_subs_epu8(pix2_1, orig));
-    __m256i d7 = _mm256_or_si256(_mm256_subs_epu8(orig, pix2_2), _mm256_subs_epu8(pix2_2, orig));
-    __m256i d8 = _mm256_or_si256(_mm256_subs_epu8(orig, pix1_1), _mm256_subs_epu8(pix1_1, orig));
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3), d4);
-    mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mind, d5), d6), d7), d8);
+    __m256i d0 = simd_abs_diff_epu8(orig, pix0_0);
+    __m256i d1 = simd_abs_diff_epu8(orig, pix0_1);
+    __m256i d2 = simd_abs_diff_epu8(orig, pix0_2);
+    __m256i d3 = simd_abs_diff_epu8(orig, pix1_0);
+    __m256i d4 = simd_abs_diff_epu8(orig, pix1_2);
+    __m256i d5 = simd_abs_diff_epu8(orig, pix2_0);
+    __m256i d6 = simd_abs_diff_epu8(orig, pix2_1);
+    __m256i d7 = simd_abs_diff_epu8(orig, pix2_2);
+    __m256i d8 = simd_abs_diff_epu8(orig, pix1_1);
+    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(
+        _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3)),
+        _mm256_min_epu8(_mm256_min_epu8(d4, d5), _mm256_min_epu8(d6, d7))
+    ), d8);
     __m256i temp = _mm256_blendv_epi8(pix1_0, pix1_1, _mm256_cmpeq_epi8(mind, d8));
     temp = _mm256_blendv_epi8(temp, pix1_2, _mm256_cmpeq_epi8(mind, d4));
     temp = _mm256_blendv_epi8(temp, pix0_0, _mm256_cmpeq_epi8(mind, d0));
@@ -25677,17 +25751,19 @@ static void repair_mode10_16(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu16(orig, pix0_0), _mm256_subs_epu16(pix0_0, orig));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu16(orig, pix0_1), _mm256_subs_epu16(pix0_1, orig));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu16(orig, pix0_2), _mm256_subs_epu16(pix0_2, orig));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu16(orig, pix1_0), _mm256_subs_epu16(pix1_0, orig));
-    __m256i d4 = _mm256_or_si256(_mm256_subs_epu16(orig, pix1_2), _mm256_subs_epu16(pix1_2, orig));
-    __m256i d5 = _mm256_or_si256(_mm256_subs_epu16(orig, pix2_0), _mm256_subs_epu16(pix2_0, orig));
-    __m256i d6 = _mm256_or_si256(_mm256_subs_epu16(orig, pix2_1), _mm256_subs_epu16(pix2_1, orig));
-    __m256i d7 = _mm256_or_si256(_mm256_subs_epu16(orig, pix2_2), _mm256_subs_epu16(pix2_2, orig));
-    __m256i d8 = _mm256_or_si256(_mm256_subs_epu16(orig, pix1_1), _mm256_subs_epu16(pix1_1, orig));
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3), d4);
-    mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mind, d5), d6), d7), d8);
+    __m256i d0 = simd_abs_diff_epu16(orig, pix0_0);
+    __m256i d1 = simd_abs_diff_epu16(orig, pix0_1);
+    __m256i d2 = simd_abs_diff_epu16(orig, pix0_2);
+    __m256i d3 = simd_abs_diff_epu16(orig, pix1_0);
+    __m256i d4 = simd_abs_diff_epu16(orig, pix1_2);
+    __m256i d5 = simd_abs_diff_epu16(orig, pix2_0);
+    __m256i d6 = simd_abs_diff_epu16(orig, pix2_1);
+    __m256i d7 = simd_abs_diff_epu16(orig, pix2_2);
+    __m256i d8 = simd_abs_diff_epu16(orig, pix1_1);
+    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(
+        _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3)),
+        _mm256_min_epu16(_mm256_min_epu16(d4, d5), _mm256_min_epu16(d6, d7))
+    ), d8);
     __m256i temp = _mm256_blendv_epi8(pix1_0, pix1_1, _mm256_cmpeq_epi16(mind, d8));
     temp = _mm256_blendv_epi8(temp, pix1_2, _mm256_cmpeq_epi16(mind, d4));
     temp = _mm256_blendv_epi8(temp, pix0_0, _mm256_cmpeq_epi16(mind, d0));
@@ -25715,17 +25791,19 @@ static void repair_mode10_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs1 + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
-    __m256 d0 = simd_abs_ps(_mm256_sub_ps(orig, pix0_0));
-    __m256 d1 = simd_abs_ps(_mm256_sub_ps(orig, pix0_1));
-    __m256 d2 = simd_abs_ps(_mm256_sub_ps(orig, pix0_2));
-    __m256 d3 = simd_abs_ps(_mm256_sub_ps(orig, pix1_0));
-    __m256 d4 = simd_abs_ps(_mm256_sub_ps(orig, pix1_2));
-    __m256 d5 = simd_abs_ps(_mm256_sub_ps(orig, pix2_0));
-    __m256 d6 = simd_abs_ps(_mm256_sub_ps(orig, pix2_1));
-    __m256 d7 = simd_abs_ps(_mm256_sub_ps(orig, pix2_2));
-    __m256 d8 = simd_abs_ps(_mm256_sub_ps(orig, pix1_1));
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3), d4);
-    mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mind, d5), d6), d7), d8);
+    __m256 d0 = simd_abs_diff_ps(orig, pix0_0);
+    __m256 d1 = simd_abs_diff_ps(orig, pix0_1);
+    __m256 d2 = simd_abs_diff_ps(orig, pix0_2);
+    __m256 d3 = simd_abs_diff_ps(orig, pix1_0);
+    __m256 d4 = simd_abs_diff_ps(orig, pix1_2);
+    __m256 d5 = simd_abs_diff_ps(orig, pix2_0);
+    __m256 d6 = simd_abs_diff_ps(orig, pix2_1);
+    __m256 d7 = simd_abs_diff_ps(orig, pix2_2);
+    __m256 d8 = simd_abs_diff_ps(orig, pix1_1);
+    __m256 mind = _mm256_min_ps(_mm256_min_ps(
+        _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3)),
+        _mm256_min_ps(_mm256_min_ps(d4, d5), _mm256_min_ps(d6, d7))
+    ), d8);
     __m256 temp = _mm256_blendv_ps(pix1_0, pix1_1, _mm256_cmp_ps(mind, d8, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, pix1_2, _mm256_cmp_ps(mind, d4, _CMP_EQ_OQ));
     temp = _mm256_blendv_ps(temp, pix0_0, _mm256_cmp_ps(mind, d0, _CMP_EQ_OQ));
@@ -25754,9 +25832,9 @@ static void repair_mode12_8(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
     SIMD_SORT8_EPU8(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    __m256i mal = _mm256_max_epu8(pix1_1, pix2_1);
     __m256i mil = _mm256_min_epu8(pix1_1, pix0_1);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu8(_mm256_min_epu8(orig, mal), mil));
+    __m256i mal = _mm256_max_epu8(pix1_1, pix2_1);
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu8(orig, mil, mal));
 }
 
 static void repair_mode12_16(
@@ -25776,9 +25854,9 @@ static void repair_mode12_16(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
     SIMD_SORT8_EPU16(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    __m256i mal = _mm256_max_epu16(pix1_1, pix2_1);
     __m256i mil = _mm256_min_epu16(pix1_1, pix0_1);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu16(_mm256_min_epu16(orig, mal), mil));
+    __m256i mal = _mm256_max_epu16(pix1_1, pix2_1);
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu16(orig, mil, mal));
 }
 
 static void repair_mode12_32(
@@ -25798,9 +25876,9 @@ static void repair_mode12_32(
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
     SIMD_SORT8_PS(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    __m256 mal = _mm256_max_ps(pix1_1, pix2_1);
     __m256 mil = _mm256_min_ps(pix1_1, pix0_1);
-    _mm256_storeu_ps(ptrd + x, _mm256_max_ps(_mm256_min_ps(orig, mal), mil));
+    __m256 mal = _mm256_max_ps(pix1_1, pix2_1);
+    _mm256_storeu_ps(ptrd + x, simd_clamp_ps(orig, mil, mal));
 }
 
 static void repair_mode13_8(
@@ -25820,9 +25898,9 @@ static void repair_mode13_8(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
     SIMD_SORT8_EPU8(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    __m256i mal = _mm256_max_epu8(pix1_1, pix2_0);
     __m256i mil = _mm256_min_epu8(pix1_1, pix0_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu8(_mm256_min_epu8(orig, mal), mil));
+    __m256i mal = _mm256_max_epu8(pix1_1, pix2_0);
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu8(orig, mil, mal));
 }
 
 static void repair_mode13_16(
@@ -25842,9 +25920,9 @@ static void repair_mode13_16(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
     SIMD_SORT8_EPU16(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    __m256i mal = _mm256_max_epu16(pix1_1, pix2_0);
     __m256i mil = _mm256_min_epu16(pix1_1, pix0_2);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu16(_mm256_min_epu16(orig, mal), mil));
+    __m256i mal = _mm256_max_epu16(pix1_1, pix2_0);
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu16(orig, mil, mal));
 }
 
 static void repair_mode13_32(
@@ -25864,9 +25942,9 @@ static void repair_mode13_32(
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
     SIMD_SORT8_PS(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    __m256 mal = _mm256_max_ps(pix1_1, pix2_0);
     __m256 mil = _mm256_min_ps(pix1_1, pix0_2);
-    _mm256_storeu_ps(ptrd + x, _mm256_max_ps(_mm256_min_ps(orig, mal), mil));
+    __m256 mal = _mm256_max_ps(pix1_1, pix2_0);
+    _mm256_storeu_ps(ptrd + x, simd_clamp_ps(orig, mil, mal));
 }
 
 static void repair_mode14_8(
@@ -25886,9 +25964,9 @@ static void repair_mode14_8(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
     SIMD_SORT8_EPU8(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    __m256i mal = _mm256_max_epu8(pix1_1, pix1_2);
     __m256i mil = _mm256_min_epu8(pix1_1, pix1_0);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu8(_mm256_min_epu8(orig, mal), mil));
+    __m256i mal = _mm256_max_epu8(pix1_1, pix1_2);
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu8(orig, mil, mal));
 }
 
 static void repair_mode14_16(
@@ -25908,9 +25986,9 @@ static void repair_mode14_16(
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
     SIMD_SORT8_EPU16(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    __m256i mal = _mm256_max_epu16(pix1_1, pix1_2);
     __m256i mil = _mm256_min_epu16(pix1_1, pix1_0);
-    _mm256_storeu_si256((__m256i*)(ptrd + x), _mm256_max_epu16(_mm256_min_epu16(orig, mal), mil));
+    __m256i mal = _mm256_max_epu16(pix1_1, pix1_2);
+    _mm256_storeu_si256((__m256i*)(ptrd + x), simd_clamp_epu16(orig, mil, mal));
 }
 
 static void repair_mode14_32(
@@ -25930,9 +26008,9 @@ static void repair_mode14_32(
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
     SIMD_SORT8_PS(pix0_0, pix0_1, pix0_2, pix1_0, pix1_2, pix2_0, pix2_1, pix2_2);
-    __m256 mal = _mm256_max_ps(pix1_1, pix1_2);
     __m256 mil = _mm256_min_ps(pix1_1, pix1_0);
-    _mm256_storeu_ps(ptrd + x, _mm256_max_ps(_mm256_min_ps(orig, mal), mil));
+    __m256 mal = _mm256_max_ps(pix1_1, pix1_2);
+    _mm256_storeu_ps(ptrd + x, simd_clamp_ps(orig, mil, mal));
 }
 
 static void repair_mode15_8(
@@ -25959,15 +26037,11 @@ static void repair_mode15_8(
     __m256i mil2 = _mm256_min_epu8(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu8(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu8(pix1_0, pix1_2);
-    __m256i d0 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal0), mil0);
-    d0 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, d0), _mm256_subs_epu8(d0, pix1_1));
-    __m256i d1 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal1), mil1);
-    d1 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, d1), _mm256_subs_epu8(d1, pix1_1));
-    __m256i d2 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal2), mil2);
-    d2 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, d2), _mm256_subs_epu8(d2, pix1_1));
-    __m256i d3 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal3), mil3);
-    d3 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, d3), _mm256_subs_epu8(d3, pix1_1));
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
+    __m256i d0 = simd_abs_diff_epu8(pix1_1, simd_clamp_epu8(pix1_1, mil0, mal0));
+    __m256i d1 = simd_abs_diff_epu8(pix1_1, simd_clamp_epu8(pix1_1, mil1, mal1));
+    __m256i d2 = simd_abs_diff_epu8(pix1_1, simd_clamp_epu8(pix1_1, mil2, mal2));
+    __m256i d3 = simd_abs_diff_epu8(pix1_1, simd_clamp_epu8(pix1_1, mil3, mal3));
+    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3));
     mal0 = _mm256_max_epu8(mal0, pix1_1);
     mil0 = _mm256_min_epu8(mil0, pix1_1);
     mal1 = _mm256_max_epu8(mal1, pix1_1);
@@ -25976,10 +26050,10 @@ static void repair_mode15_8(
     mil2 = _mm256_min_epu8(mil2, pix1_1);
     mal3 = _mm256_max_epu8(mal3, pix1_1);
     mil3 = _mm256_min_epu8(mil3, pix1_1);
-    __m256i temp = _mm256_max_epu8(_mm256_min_epu8(orig, mal0), mil0);
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(orig, mal2), mil2), _mm256_cmpeq_epi8(mind, d2));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(orig, mal1), mil1), _mm256_cmpeq_epi8(mind, d1));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(orig, mal3), mil3), _mm256_cmpeq_epi8(mind, d3));
+    __m256i temp = simd_clamp_epu8(orig, mil0, mal0);
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(orig, mil2, mal2), _mm256_cmpeq_epi8(mind, d2));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(orig, mil1, mal1), _mm256_cmpeq_epi8(mind, d1));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(orig, mil3, mal3), _mm256_cmpeq_epi8(mind, d3));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
@@ -26007,15 +26081,11 @@ static void repair_mode15_16(
     __m256i mil2 = _mm256_min_epu16(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu16(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu16(pix1_0, pix1_2);
-    __m256i d0 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal0), mil0);
-    d0 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, d0), _mm256_subs_epu16(d0, pix1_1));
-    __m256i d1 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal1), mil1);
-    d1 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, d1), _mm256_subs_epu16(d1, pix1_1));
-    __m256i d2 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal2), mil2);
-    d2 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, d2), _mm256_subs_epu16(d2, pix1_1));
-    __m256i d3 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal3), mil3);
-    d3 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, d3), _mm256_subs_epu16(d3, pix1_1));
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
+    __m256i d0 = simd_abs_diff_epu16(pix1_1, simd_clamp_epu16(pix1_1, mil0, mal0));
+    __m256i d1 = simd_abs_diff_epu16(pix1_1, simd_clamp_epu16(pix1_1, mil1, mal1));
+    __m256i d2 = simd_abs_diff_epu16(pix1_1, simd_clamp_epu16(pix1_1, mil2, mal2));
+    __m256i d3 = simd_abs_diff_epu16(pix1_1, simd_clamp_epu16(pix1_1, mil3, mal3));
+    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3));
     mal0 = _mm256_max_epu16(mal0, pix1_1);
     mil0 = _mm256_min_epu16(mil0, pix1_1);
     mal1 = _mm256_max_epu16(mal1, pix1_1);
@@ -26024,10 +26094,10 @@ static void repair_mode15_16(
     mil2 = _mm256_min_epu16(mil2, pix1_1);
     mal3 = _mm256_max_epu16(mal3, pix1_1);
     mil3 = _mm256_min_epu16(mil3, pix1_1);
-    __m256i temp = _mm256_max_epu16(_mm256_min_epu16(orig, mal0), mil0);
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(orig, mal2), mil2), _mm256_cmpeq_epi16(mind, d2));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(orig, mal1), mil1), _mm256_cmpeq_epi16(mind, d1));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(orig, mal3), mil3), _mm256_cmpeq_epi16(mind, d3));
+    __m256i temp = simd_clamp_epu16(orig, mil0, mal0);
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(orig, mil2, mal2), _mm256_cmpeq_epi16(mind, d2));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(orig, mil1, mal1), _mm256_cmpeq_epi16(mind, d1));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(orig, mil3, mal3), _mm256_cmpeq_epi16(mind, d3));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
@@ -26055,15 +26125,11 @@ static void repair_mode15_32(
     __m256 mil2 = _mm256_min_ps(pix0_2, pix2_0);
     __m256 mal3 = _mm256_max_ps(pix1_0, pix1_2);
     __m256 mil3 = _mm256_min_ps(pix1_0, pix1_2);
-    __m256 d0 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal0), mil0);
-    d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, d0));
-    __m256 d1 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal1), mil1);
-    d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, d1));
-    __m256 d2 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal2), mil2);
-    d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, d2));
-    __m256 d3 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal3), mil3);
-    d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, d3));
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
+    __m256 d0 = simd_abs_diff_ps(pix1_1, simd_clamp_ps(pix1_1, mil0, mal0));
+    __m256 d1 = simd_abs_diff_ps(pix1_1, simd_clamp_ps(pix1_1, mil1, mal1));
+    __m256 d2 = simd_abs_diff_ps(pix1_1, simd_clamp_ps(pix1_1, mil2, mal2));
+    __m256 d3 = simd_abs_diff_ps(pix1_1, simd_clamp_ps(pix1_1, mil3, mal3));
+    __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3));
     mal0 = _mm256_max_ps(mal0, pix1_1);
     mil0 = _mm256_min_ps(mil0, pix1_1);
     mal1 = _mm256_max_ps(mal1, pix1_1);
@@ -26072,10 +26138,10 @@ static void repair_mode15_32(
     mil2 = _mm256_min_ps(mil2, pix1_1);
     mal3 = _mm256_max_ps(mal3, pix1_1);
     mil3 = _mm256_min_ps(mil3, pix1_1);
-    __m256 temp = _mm256_max_ps(_mm256_min_ps(orig, mal0), mil0);
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(orig, mal2), mil2), _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(orig, mal1), mil1), _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(orig, mal3), mil3), _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
+    __m256 temp = simd_clamp_ps(orig, mil0, mal0);
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(orig, mil2, mal2), _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(orig, mil1, mal1), _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(orig, mil3, mal3), _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
     _mm256_storeu_ps(ptrd + x, temp);
 }
 
@@ -26103,19 +26169,15 @@ static void repair_mode16_8(
     __m256i mil2 = _mm256_min_epu8(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu8(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu8(pix1_0, pix1_2);
-    __m256i d0 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal0), mil0);
-    d0 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, d0), _mm256_subs_epu8(d0, pix1_1));
+    __m256i d0 = simd_abs_diff_epu8(pix1_1, simd_clamp_epu8(pix1_1, mil0, mal0));
+    __m256i d1 = simd_abs_diff_epu8(pix1_1, simd_clamp_epu8(pix1_1, mil1, mal1));
+    __m256i d2 = simd_abs_diff_epu8(pix1_1, simd_clamp_epu8(pix1_1, mil2, mal2));
+    __m256i d3 = simd_abs_diff_epu8(pix1_1, simd_clamp_epu8(pix1_1, mil3, mal3));
     d0 = _mm256_adds_epu8(_mm256_adds_epu8(d0, d0), _mm256_subs_epu8(mal0, mil0));
-    __m256i d1 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal1), mil1);
-    d1 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, d1), _mm256_subs_epu8(d1, pix1_1));
     d1 = _mm256_adds_epu8(_mm256_adds_epu8(d1, d1), _mm256_subs_epu8(mal1, mil1));
-    __m256i d2 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal2), mil2);
-    d2 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, d2), _mm256_subs_epu8(d2, pix1_1));
     d2 = _mm256_adds_epu8(_mm256_adds_epu8(d2, d2), _mm256_subs_epu8(mal2, mil2));
-    __m256i d3 = _mm256_max_epu8(_mm256_min_epu8(pix1_1, mal3), mil3);
-    d3 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, d3), _mm256_subs_epu8(d3, pix1_1));
     d3 = _mm256_adds_epu8(_mm256_adds_epu8(d3, d3), _mm256_subs_epu8(mal3, mil3));
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
+    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3));
     mal0 = _mm256_max_epu8(mal0, pix1_1);
     mil0 = _mm256_min_epu8(mil0, pix1_1);
     mal1 = _mm256_max_epu8(mal1, pix1_1);
@@ -26124,10 +26186,10 @@ static void repair_mode16_8(
     mil2 = _mm256_min_epu8(mil2, pix1_1);
     mal3 = _mm256_max_epu8(mal3, pix1_1);
     mil3 = _mm256_min_epu8(mil3, pix1_1);
-    __m256i temp = _mm256_max_epu8(_mm256_min_epu8(orig, mal0), mil0);
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(orig, mal2), mil2), _mm256_cmpeq_epi8(mind, d2));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(orig, mal1), mil1), _mm256_cmpeq_epi8(mind, d1));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(orig, mal3), mil3), _mm256_cmpeq_epi8(mind, d3));
+    __m256i temp = simd_clamp_epu8(orig, mil0, mal0);
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(orig, mil2, mal2), _mm256_cmpeq_epi8(mind, d2));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(orig, mil1, mal1), _mm256_cmpeq_epi8(mind, d1));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(orig, mil3, mal3), _mm256_cmpeq_epi8(mind, d3));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
@@ -26155,19 +26217,15 @@ static void repair_mode16_16(
     __m256i mil2 = _mm256_min_epu16(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu16(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu16(pix1_0, pix1_2);
-    __m256i d0 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal0), mil0);
-    d0 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, d0), _mm256_subs_epu16(d0, pix1_1));
+    __m256i d0 = simd_abs_diff_epu16(pix1_1, simd_clamp_epu16(pix1_1, mil0, mal0));
+    __m256i d1 = simd_abs_diff_epu16(pix1_1, simd_clamp_epu16(pix1_1, mil1, mal1));
+    __m256i d2 = simd_abs_diff_epu16(pix1_1, simd_clamp_epu16(pix1_1, mil2, mal2));
+    __m256i d3 = simd_abs_diff_epu16(pix1_1, simd_clamp_epu16(pix1_1, mil3, mal3));
     d0 = _mm256_adds_epu16(_mm256_adds_epu16(d0, d0), _mm256_subs_epu16(mal0, mil0));
-    __m256i d1 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal1), mil1);
-    d1 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, d1), _mm256_subs_epu16(d1, pix1_1));
     d1 = _mm256_adds_epu16(_mm256_adds_epu16(d1, d1), _mm256_subs_epu16(mal1, mil1));
-    __m256i d2 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal2), mil2);
-    d2 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, d2), _mm256_subs_epu16(d2, pix1_1));
     d2 = _mm256_adds_epu16(_mm256_adds_epu16(d2, d2), _mm256_subs_epu16(mal2, mil2));
-    __m256i d3 = _mm256_max_epu16(_mm256_min_epu16(pix1_1, mal3), mil3);
-    d3 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, d3), _mm256_subs_epu16(d3, pix1_1));
     d3 = _mm256_adds_epu16(_mm256_adds_epu16(d3, d3), _mm256_subs_epu16(mal3, mil3));
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
+    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3));
     mal0 = _mm256_max_epu16(mal0, pix1_1);
     mil0 = _mm256_min_epu16(mil0, pix1_1);
     mal1 = _mm256_max_epu16(mal1, pix1_1);
@@ -26176,10 +26234,10 @@ static void repair_mode16_16(
     mil2 = _mm256_min_epu16(mil2, pix1_1);
     mal3 = _mm256_max_epu16(mal3, pix1_1);
     mil3 = _mm256_min_epu16(mil3, pix1_1);
-    __m256i temp = _mm256_max_epu16(_mm256_min_epu16(orig, mal0), mil0);
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(orig, mal2), mil2), _mm256_cmpeq_epi16(mind, d2));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(orig, mal1), mil1), _mm256_cmpeq_epi16(mind, d1));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(orig, mal3), mil3), _mm256_cmpeq_epi16(mind, d3));
+    __m256i temp = simd_clamp_epu16(orig, mil0, mal0);
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(orig, mil2, mal2), _mm256_cmpeq_epi16(mind, d2));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(orig, mil1, mal1), _mm256_cmpeq_epi16(mind, d1));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(orig, mil3, mal3), _mm256_cmpeq_epi16(mind, d3));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
@@ -26207,19 +26265,15 @@ static void repair_mode16_32(
     __m256 mil2 = _mm256_min_ps(pix0_2, pix2_0);
     __m256 mal3 = _mm256_max_ps(pix1_0, pix1_2);
     __m256 mil3 = _mm256_min_ps(pix1_0, pix1_2);
-    __m256 d0 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal0), mil0);
-    d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, d0));
+    __m256 d0 = simd_abs_diff_ps(pix1_1, simd_clamp_ps(pix1_1, mil0, mal0));
+    __m256 d1 = simd_abs_diff_ps(pix1_1, simd_clamp_ps(pix1_1, mil1, mal1));
+    __m256 d2 = simd_abs_diff_ps(pix1_1, simd_clamp_ps(pix1_1, mil2, mal2));
+    __m256 d3 = simd_abs_diff_ps(pix1_1, simd_clamp_ps(pix1_1, mil3, mal3));
     d0 = _mm256_add_ps(_mm256_add_ps(d0, d0), _mm256_sub_ps(mal0, mil0));
-    __m256 d1 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal1), mil1);
-    d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, d1));
     d1 = _mm256_add_ps(_mm256_add_ps(d1, d1), _mm256_sub_ps(mal1, mil1));
-    __m256 d2 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal2), mil2);
-    d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, d2));
     d2 = _mm256_add_ps(_mm256_add_ps(d2, d2), _mm256_sub_ps(mal2, mil2));
-    __m256 d3 = _mm256_max_ps(_mm256_min_ps(pix1_1, mal3), mil3);
-    d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, d3));
     d3 = _mm256_add_ps(_mm256_add_ps(d3, d3), _mm256_sub_ps(mal3, mil3));
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
+    __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3));
     mal0 = _mm256_max_ps(mal0, pix1_1);
     mil0 = _mm256_min_ps(mil0, pix1_1);
     mal1 = _mm256_max_ps(mal1, pix1_1);
@@ -26228,10 +26282,10 @@ static void repair_mode16_32(
     mil2 = _mm256_min_ps(mil2, pix1_1);
     mal3 = _mm256_max_ps(mal3, pix1_1);
     mil3 = _mm256_min_ps(mil3, pix1_1);
-    __m256 temp = _mm256_max_ps(_mm256_min_ps(orig, mal0), mil0);
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(orig, mal2), mil2), _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(orig, mal1), mil1), _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(orig, mal3), mil3), _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
+    __m256 temp = simd_clamp_ps(orig, mil0, mal0);
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(orig, mil2, mal2), _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(orig, mil1, mal1), _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(orig, mil3, mal3), _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
     _mm256_storeu_ps(ptrd + x, temp);
 }
 
@@ -26259,8 +26313,8 @@ static void repair_mode17_8(
     __m256i mil2 = _mm256_min_epu8(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu8(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu8(pix1_0, pix1_2);
-    __m256i hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3);
-    __m256i lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3);
+    __m256i hi = _mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3));
+    __m256i lo = _mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3));
     __m256i temp = _mm256_min_epu8(orig, _mm256_max_epu8(_mm256_max_epu8(hi, lo), pix1_1));
     temp = _mm256_max_epu8(temp, _mm256_min_epu8(_mm256_min_epu8(hi, lo), pix1_1));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -26290,8 +26344,8 @@ static void repair_mode17_16(
     __m256i mil2 = _mm256_min_epu16(pix0_2, pix2_0);
     __m256i mal3 = _mm256_max_epu16(pix1_0, pix1_2);
     __m256i mil3 = _mm256_min_epu16(pix1_0, pix1_2);
-    __m256i hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3);
-    __m256i lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3);
+    __m256i hi = _mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3));
+    __m256i lo = _mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3));
     __m256i temp = _mm256_min_epu16(orig, _mm256_max_epu16(_mm256_max_epu16(hi, lo), pix1_1));
     temp = _mm256_max_epu16(temp, _mm256_min_epu16(_mm256_min_epu16(hi, lo), pix1_1));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -26321,8 +26375,8 @@ static void repair_mode17_32(
     __m256 mil2 = _mm256_min_ps(pix0_2, pix2_0);
     __m256 mal3 = _mm256_max_ps(pix1_0, pix1_2);
     __m256 mil3 = _mm256_min_ps(pix1_0, pix1_2);
-    __m256 hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3);
-    __m256 lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3);
+    __m256 hi = _mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3));
+    __m256 lo = _mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3));
     __m256 temp = _mm256_min_ps(orig, _mm256_max_ps(_mm256_max_ps(hi, lo), pix1_1));
     temp = _mm256_max_ps(temp, _mm256_min_ps(_mm256_min_ps(hi, lo), pix1_1));
     _mm256_storeu_ps(ptrd + x, temp);
@@ -26344,15 +26398,11 @@ static void repair_mode18_8(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix0_0), _mm256_subs_epu8(pix0_0, pix1_1));
-    d0 = _mm256_max_epu8(d0, _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix2_2), _mm256_subs_epu8(pix2_2, pix1_1)));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix0_1), _mm256_subs_epu8(pix0_1, pix1_1));
-    d1 = _mm256_max_epu8(d1, _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix2_1), _mm256_subs_epu8(pix2_1, pix1_1)));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix0_2), _mm256_subs_epu8(pix0_2, pix1_1));
-    d2 = _mm256_max_epu8(d2, _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix2_0), _mm256_subs_epu8(pix2_0, pix1_1)));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix1_0), _mm256_subs_epu8(pix1_0, pix1_1));
-    d3 = _mm256_max_epu8(d3, _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix1_2), _mm256_subs_epu8(pix1_2, pix1_1)));
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
+    __m256i d0 = _mm256_max_epu8(simd_abs_diff_epu8(pix1_1, pix0_0), simd_abs_diff_epu8(pix1_1, pix2_2));
+    __m256i d1 = _mm256_max_epu8(simd_abs_diff_epu8(pix1_1, pix0_1), simd_abs_diff_epu8(pix1_1, pix2_1));
+    __m256i d2 = _mm256_max_epu8(simd_abs_diff_epu8(pix1_1, pix0_2), simd_abs_diff_epu8(pix1_1, pix2_0));
+    __m256i d3 = _mm256_max_epu8(simd_abs_diff_epu8(pix1_1, pix1_0), simd_abs_diff_epu8(pix1_1, pix1_2));
+    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3));
     __m256i mal0 = _mm256_max_epu8(_mm256_max_epu8(pix0_0, pix2_2), pix1_1);
     __m256i mil0 = _mm256_min_epu8(_mm256_min_epu8(pix0_0, pix2_2), pix1_1);
     __m256i mal1 = _mm256_max_epu8(_mm256_max_epu8(pix0_1, pix2_1), pix1_1);
@@ -26361,10 +26411,10 @@ static void repair_mode18_8(
     __m256i mil2 = _mm256_min_epu8(_mm256_min_epu8(pix0_2, pix2_0), pix1_1);
     __m256i mal3 = _mm256_max_epu8(_mm256_max_epu8(pix1_0, pix1_2), pix1_1);
     __m256i mil3 = _mm256_min_epu8(_mm256_min_epu8(pix1_0, pix1_2), pix1_1);
-    __m256i temp = _mm256_max_epu8(_mm256_min_epu8(orig, mal0), mil0);
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(orig, mal2), mil2), _mm256_cmpeq_epi8(mind, d2));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(orig, mal1), mil1), _mm256_cmpeq_epi8(mind, d1));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu8(_mm256_min_epu8(orig, mal3), mil3), _mm256_cmpeq_epi8(mind, d3));
+    __m256i temp = simd_clamp_epu8(orig, mil0, mal0);
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(orig, mil2, mal2), _mm256_cmpeq_epi8(mind, d2));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(orig, mil1, mal1), _mm256_cmpeq_epi8(mind, d1));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu8(orig, mil3, mal3), _mm256_cmpeq_epi8(mind, d3));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
@@ -26384,15 +26434,11 @@ static void repair_mode18_16(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix0_0), _mm256_subs_epu16(pix0_0, pix1_1));
-    d0 = _mm256_max_epu16(d0, _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix2_2), _mm256_subs_epu16(pix2_2, pix1_1)));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix0_1), _mm256_subs_epu16(pix0_1, pix1_1));
-    d1 = _mm256_max_epu16(d1, _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix2_1), _mm256_subs_epu16(pix2_1, pix1_1)));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix0_2), _mm256_subs_epu16(pix0_2, pix1_1));
-    d2 = _mm256_max_epu16(d2, _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix2_0), _mm256_subs_epu16(pix2_0, pix1_1)));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix1_0), _mm256_subs_epu16(pix1_0, pix1_1));
-    d3 = _mm256_max_epu16(d3, _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix1_2), _mm256_subs_epu16(pix1_2, pix1_1)));
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
+    __m256i d0 = _mm256_max_epu16(simd_abs_diff_epu16(pix1_1, pix0_0), simd_abs_diff_epu16(pix1_1, pix2_2));
+    __m256i d1 = _mm256_max_epu16(simd_abs_diff_epu16(pix1_1, pix0_1), simd_abs_diff_epu16(pix1_1, pix2_1));
+    __m256i d2 = _mm256_max_epu16(simd_abs_diff_epu16(pix1_1, pix0_2), simd_abs_diff_epu16(pix1_1, pix2_0));
+    __m256i d3 = _mm256_max_epu16(simd_abs_diff_epu16(pix1_1, pix1_0), simd_abs_diff_epu16(pix1_1, pix1_2));
+    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3));
     __m256i mal0 = _mm256_max_epu16(_mm256_max_epu16(pix0_0, pix2_2), pix1_1);
     __m256i mil0 = _mm256_min_epu16(_mm256_min_epu16(pix0_0, pix2_2), pix1_1);
     __m256i mal1 = _mm256_max_epu16(_mm256_max_epu16(pix0_1, pix2_1), pix1_1);
@@ -26401,10 +26447,10 @@ static void repair_mode18_16(
     __m256i mil2 = _mm256_min_epu16(_mm256_min_epu16(pix0_2, pix2_0), pix1_1);
     __m256i mal3 = _mm256_max_epu16(_mm256_max_epu16(pix1_0, pix1_2), pix1_1);
     __m256i mil3 = _mm256_min_epu16(_mm256_min_epu16(pix1_0, pix1_2), pix1_1);
-    __m256i temp = _mm256_max_epu16(_mm256_min_epu16(orig, mal0), mil0);
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(orig, mal2), mil2), _mm256_cmpeq_epi16(mind, d2));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(orig, mal1), mil1), _mm256_cmpeq_epi16(mind, d1));
-    temp = _mm256_blendv_epi8(temp, _mm256_max_epu16(_mm256_min_epu16(orig, mal3), mil3), _mm256_cmpeq_epi16(mind, d3));
+    __m256i temp = simd_clamp_epu16(orig, mil0, mal0);
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(orig, mil2, mal2), _mm256_cmpeq_epi16(mind, d2));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(orig, mil1, mal1), _mm256_cmpeq_epi16(mind, d1));
+    temp = _mm256_blendv_epi8(temp, simd_clamp_epu16(orig, mil3, mal3), _mm256_cmpeq_epi16(mind, d3));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
 }
 
@@ -26424,15 +26470,11 @@ static void repair_mode18_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs1 + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
-    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_0));
-    d0 = _mm256_max_ps(d0, simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_2)));
-    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_1));
-    d1 = _mm256_max_ps(d1, simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_1)));
-    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_2));
-    d2 = _mm256_max_ps(d2, simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_0)));
-    __m256 d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_0));
-    d3 = _mm256_max_ps(d3, simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_2)));
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
+    __m256 d0 = _mm256_max_ps(simd_abs_diff_ps(pix1_1, pix0_0), simd_abs_diff_ps(pix1_1, pix2_2));
+    __m256 d1 = _mm256_max_ps(simd_abs_diff_ps(pix1_1, pix0_1), simd_abs_diff_ps(pix1_1, pix2_1));
+    __m256 d2 = _mm256_max_ps(simd_abs_diff_ps(pix1_1, pix0_2), simd_abs_diff_ps(pix1_1, pix2_0));
+    __m256 d3 = _mm256_max_ps(simd_abs_diff_ps(pix1_1, pix1_0), simd_abs_diff_ps(pix1_1, pix1_2));
+    __m256 mind = _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3));
     __m256 mal0 = _mm256_max_ps(_mm256_max_ps(pix0_0, pix2_2), pix1_1);
     __m256 mil0 = _mm256_min_ps(_mm256_min_ps(pix0_0, pix2_2), pix1_1);
     __m256 mal1 = _mm256_max_ps(_mm256_max_ps(pix0_1, pix2_1), pix1_1);
@@ -26441,10 +26483,10 @@ static void repair_mode18_32(
     __m256 mil2 = _mm256_min_ps(_mm256_min_ps(pix0_2, pix2_0), pix1_1);
     __m256 mal3 = _mm256_max_ps(_mm256_max_ps(pix1_0, pix1_2), pix1_1);
     __m256 mil3 = _mm256_min_ps(_mm256_min_ps(pix1_0, pix1_2), pix1_1);
-    __m256 temp = _mm256_max_ps(_mm256_min_ps(orig, mal0), mil0);
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(orig, mal2), mil2), _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(orig, mal1), mil1), _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
-    temp = _mm256_blendv_ps(temp, _mm256_max_ps(_mm256_min_ps(orig, mal3), mil3), _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
+    __m256 temp = simd_clamp_ps(orig, mil0, mal0);
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(orig, mil2, mal2), _mm256_cmp_ps(mind, d2, _CMP_EQ_OQ));
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(orig, mil1, mal1), _mm256_cmp_ps(mind, d1, _CMP_EQ_OQ));
+    temp = _mm256_blendv_ps(temp, simd_clamp_ps(orig, mil3, mal3), _mm256_cmp_ps(mind, d3, _CMP_EQ_OQ));
     _mm256_storeu_ps(ptrd + x, temp);
 }
 
@@ -26464,16 +26506,18 @@ static void repair_mode19_8(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix0_0), _mm256_subs_epu8(pix0_0, pix1_1));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix0_1), _mm256_subs_epu8(pix0_1, pix1_1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix0_2), _mm256_subs_epu8(pix0_2, pix1_1));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix1_0), _mm256_subs_epu8(pix1_0, pix1_1));
-    __m256i d4 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix1_2), _mm256_subs_epu8(pix1_2, pix1_1));
-    __m256i d5 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix2_0), _mm256_subs_epu8(pix2_0, pix1_1));
-    __m256i d6 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix2_1), _mm256_subs_epu8(pix2_1, pix1_1));
-    __m256i d7 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix2_2), _mm256_subs_epu8(pix2_2, pix1_1));
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
-    mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mind, d4), d5), d6), d7);
+    __m256i d0 = simd_abs_diff_epu8(pix1_1, pix0_0);
+    __m256i d1 = simd_abs_diff_epu8(pix1_1, pix0_1);
+    __m256i d2 = simd_abs_diff_epu8(pix1_1, pix0_2);
+    __m256i d3 = simd_abs_diff_epu8(pix1_1, pix1_0);
+    __m256i d4 = simd_abs_diff_epu8(pix1_1, pix1_2);
+    __m256i d5 = simd_abs_diff_epu8(pix1_1, pix2_0);
+    __m256i d6 = simd_abs_diff_epu8(pix1_1, pix2_1);
+    __m256i d7 = simd_abs_diff_epu8(pix1_1, pix2_2);
+    __m256i mind = _mm256_min_epu8(
+        _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3)),
+        _mm256_min_epu8(_mm256_min_epu8(d4, d5), _mm256_min_epu8(d6, d7))
+    );
     __m256i temp = _mm256_min_epu8(orig, _mm256_adds_epu8(pix1_1, mind));
     temp = _mm256_max_epu8(temp, _mm256_subs_epu8(pix1_1, mind));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -26495,16 +26539,18 @@ static void repair_mode19_16(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix0_0), _mm256_subs_epu16(pix0_0, pix1_1));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix0_1), _mm256_subs_epu16(pix0_1, pix1_1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix0_2), _mm256_subs_epu16(pix0_2, pix1_1));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix1_0), _mm256_subs_epu16(pix1_0, pix1_1));
-    __m256i d4 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix1_2), _mm256_subs_epu16(pix1_2, pix1_1));
-    __m256i d5 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix2_0), _mm256_subs_epu16(pix2_0, pix1_1));
-    __m256i d6 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix2_1), _mm256_subs_epu16(pix2_1, pix1_1));
-    __m256i d7 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix2_2), _mm256_subs_epu16(pix2_2, pix1_1));
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
-    mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mind, d4), d5), d6), d7);
+    __m256i d0 = simd_abs_diff_epu16(pix1_1, pix0_0);
+    __m256i d1 = simd_abs_diff_epu16(pix1_1, pix0_1);
+    __m256i d2 = simd_abs_diff_epu16(pix1_1, pix0_2);
+    __m256i d3 = simd_abs_diff_epu16(pix1_1, pix1_0);
+    __m256i d4 = simd_abs_diff_epu16(pix1_1, pix1_2);
+    __m256i d5 = simd_abs_diff_epu16(pix1_1, pix2_0);
+    __m256i d6 = simd_abs_diff_epu16(pix1_1, pix2_1);
+    __m256i d7 = simd_abs_diff_epu16(pix1_1, pix2_2);
+    __m256i mind = _mm256_min_epu16(
+        _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3)),
+        _mm256_min_epu16(_mm256_min_epu16(d4, d5), _mm256_min_epu16(d6, d7))
+    );
     __m256i temp = _mm256_min_epu16(orig, _mm256_adds_epu16(pix1_1, mind));
     temp = _mm256_max_epu16(temp, _mm256_subs_epu16(pix1_1, mind));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -26526,16 +26572,18 @@ static void repair_mode19_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs1 + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
-    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_0));
-    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_1));
-    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_2));
-    __m256 d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_0));
-    __m256 d4 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_2));
-    __m256 d5 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_0));
-    __m256 d6 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_1));
-    __m256 d7 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_2));
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
-    mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mind, d4), d5), d6), d7);
+    __m256 d0 = simd_abs_diff_ps(pix1_1, pix0_0);
+    __m256 d1 = simd_abs_diff_ps(pix1_1, pix0_1);
+    __m256 d2 = simd_abs_diff_ps(pix1_1, pix0_2);
+    __m256 d3 = simd_abs_diff_ps(pix1_1, pix1_0);
+    __m256 d4 = simd_abs_diff_ps(pix1_1, pix1_2);
+    __m256 d5 = simd_abs_diff_ps(pix1_1, pix2_0);
+    __m256 d6 = simd_abs_diff_ps(pix1_1, pix2_1);
+    __m256 d7 = simd_abs_diff_ps(pix1_1, pix2_2);
+    __m256 mind = _mm256_min_ps(
+        _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3)),
+        _mm256_min_ps(_mm256_min_ps(d4, d5), _mm256_min_ps(d6, d7))
+    );
     __m256 temp = _mm256_min_ps(orig, _mm256_add_ps(pix1_1, mind));
     temp = _mm256_max_ps(temp, _mm256_sub_ps(pix1_1, mind));
     _mm256_storeu_ps(ptrd + x, temp);
@@ -26557,27 +26605,27 @@ static void repair_mode20_8(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix0_0), _mm256_subs_epu8(pix0_0, pix1_1));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix0_1), _mm256_subs_epu8(pix0_1, pix1_1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix0_2), _mm256_subs_epu8(pix0_2, pix1_1));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix1_0), _mm256_subs_epu8(pix1_0, pix1_1));
-    __m256i d4 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix1_2), _mm256_subs_epu8(pix1_2, pix1_1));
-    __m256i d5 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix2_0), _mm256_subs_epu8(pix2_0, pix1_1));
-    __m256i d6 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix2_1), _mm256_subs_epu8(pix2_1, pix1_1));
-    __m256i d7 = _mm256_or_si256(_mm256_subs_epu8(pix1_1, pix2_2), _mm256_subs_epu8(pix2_2, pix1_1));
+    __m256i d0 = simd_abs_diff_epu8(pix1_1, pix0_0);
+    __m256i d1 = simd_abs_diff_epu8(pix1_1, pix0_1);
+    __m256i d2 = simd_abs_diff_epu8(pix1_1, pix0_2);
+    __m256i d3 = simd_abs_diff_epu8(pix1_1, pix1_0);
+    __m256i d4 = simd_abs_diff_epu8(pix1_1, pix1_2);
+    __m256i d5 = simd_abs_diff_epu8(pix1_1, pix2_0);
+    __m256i d6 = simd_abs_diff_epu8(pix1_1, pix2_1);
+    __m256i d7 = simd_abs_diff_epu8(pix1_1, pix2_2);
     __m256i maxd = _mm256_max_epu8(d0, d1);
     __m256i mind = _mm256_min_epu8(d0, d1);
-    maxd = _mm256_max_epu8(_mm256_min_epu8(maxd, d2), mind);
+    maxd = simd_clamp_epu8(maxd, mind, d2);
     mind = _mm256_min_epu8(mind, d2);
-    maxd = _mm256_max_epu8(_mm256_min_epu8(maxd, d3), mind);
+    maxd = simd_clamp_epu8(maxd, mind, d3);
     mind = _mm256_min_epu8(mind, d3);
-    maxd = _mm256_max_epu8(_mm256_min_epu8(maxd, d4), mind);
+    maxd = simd_clamp_epu8(maxd, mind, d4);
     mind = _mm256_min_epu8(mind, d4);
-    maxd = _mm256_max_epu8(_mm256_min_epu8(maxd, d5), mind);
+    maxd = simd_clamp_epu8(maxd, mind, d5);
     mind = _mm256_min_epu8(mind, d5);
-    maxd = _mm256_max_epu8(_mm256_min_epu8(maxd, d6), mind);
+    maxd = simd_clamp_epu8(maxd, mind, d6);
     mind = _mm256_min_epu8(mind, d6);
-    maxd = _mm256_max_epu8(_mm256_min_epu8(maxd, d7), mind);
+    maxd = simd_clamp_epu8(maxd, mind, d7);
     __m256i temp = _mm256_min_epu8(orig, _mm256_adds_epu8(pix1_1, maxd));
     temp = _mm256_max_epu8(temp, _mm256_subs_epu8(pix1_1, maxd));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -26599,27 +26647,27 @@ static void repair_mode20_16(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix0_0), _mm256_subs_epu16(pix0_0, pix1_1));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix0_1), _mm256_subs_epu16(pix0_1, pix1_1));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix0_2), _mm256_subs_epu16(pix0_2, pix1_1));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix1_0), _mm256_subs_epu16(pix1_0, pix1_1));
-    __m256i d4 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix1_2), _mm256_subs_epu16(pix1_2, pix1_1));
-    __m256i d5 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix2_0), _mm256_subs_epu16(pix2_0, pix1_1));
-    __m256i d6 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix2_1), _mm256_subs_epu16(pix2_1, pix1_1));
-    __m256i d7 = _mm256_or_si256(_mm256_subs_epu16(pix1_1, pix2_2), _mm256_subs_epu16(pix2_2, pix1_1));
+    __m256i d0 = simd_abs_diff_epu16(pix1_1, pix0_0);
+    __m256i d1 = simd_abs_diff_epu16(pix1_1, pix0_1);
+    __m256i d2 = simd_abs_diff_epu16(pix1_1, pix0_2);
+    __m256i d3 = simd_abs_diff_epu16(pix1_1, pix1_0);
+    __m256i d4 = simd_abs_diff_epu16(pix1_1, pix1_2);
+    __m256i d5 = simd_abs_diff_epu16(pix1_1, pix2_0);
+    __m256i d6 = simd_abs_diff_epu16(pix1_1, pix2_1);
+    __m256i d7 = simd_abs_diff_epu16(pix1_1, pix2_2);
     __m256i maxd = _mm256_max_epu16(d0, d1);
     __m256i mind = _mm256_min_epu16(d0, d1);
-    maxd = _mm256_max_epu16(_mm256_min_epu16(maxd, d2), mind);
+    maxd = simd_clamp_epu16(maxd, mind, d2);
     mind = _mm256_min_epu16(mind, d2);
-    maxd = _mm256_max_epu16(_mm256_min_epu16(maxd, d3), mind);
+    maxd = simd_clamp_epu16(maxd, mind, d3);
     mind = _mm256_min_epu16(mind, d3);
-    maxd = _mm256_max_epu16(_mm256_min_epu16(maxd, d4), mind);
+    maxd = simd_clamp_epu16(maxd, mind, d4);
     mind = _mm256_min_epu16(mind, d4);
-    maxd = _mm256_max_epu16(_mm256_min_epu16(maxd, d5), mind);
+    maxd = simd_clamp_epu16(maxd, mind, d5);
     mind = _mm256_min_epu16(mind, d5);
-    maxd = _mm256_max_epu16(_mm256_min_epu16(maxd, d6), mind);
+    maxd = simd_clamp_epu16(maxd, mind, d6);
     mind = _mm256_min_epu16(mind, d6);
-    maxd = _mm256_max_epu16(_mm256_min_epu16(maxd, d7), mind);
+    maxd = simd_clamp_epu16(maxd, mind, d7);
     __m256i temp = _mm256_min_epu16(orig, _mm256_adds_epu16(pix1_1, maxd));
     temp = _mm256_max_epu16(temp, _mm256_subs_epu16(pix1_1, maxd));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -26641,27 +26689,27 @@ static void repair_mode20_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs1 + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
-    __m256 d0 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_0));
-    __m256 d1 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_1));
-    __m256 d2 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix0_2));
-    __m256 d3 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_0));
-    __m256 d4 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix1_2));
-    __m256 d5 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_0));
-    __m256 d6 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_1));
-    __m256 d7 = simd_abs_ps(_mm256_sub_ps(pix1_1, pix2_2));
+    __m256 d0 = simd_abs_diff_ps(pix1_1, pix0_0);
+    __m256 d1 = simd_abs_diff_ps(pix1_1, pix0_1);
+    __m256 d2 = simd_abs_diff_ps(pix1_1, pix0_2);
+    __m256 d3 = simd_abs_diff_ps(pix1_1, pix1_0);
+    __m256 d4 = simd_abs_diff_ps(pix1_1, pix1_2);
+    __m256 d5 = simd_abs_diff_ps(pix1_1, pix2_0);
+    __m256 d6 = simd_abs_diff_ps(pix1_1, pix2_1);
+    __m256 d7 = simd_abs_diff_ps(pix1_1, pix2_2);
     __m256 maxd = _mm256_max_ps(d0, d1);
     __m256 mind = _mm256_min_ps(d0, d1);
-    maxd = _mm256_max_ps(_mm256_min_ps(maxd, d2), mind);
+    maxd = simd_clamp_ps(maxd, mind, d2);
     mind = _mm256_min_ps(mind, d2);
-    maxd = _mm256_max_ps(_mm256_min_ps(maxd, d3), mind);
+    maxd = simd_clamp_ps(maxd, mind, d3);
     mind = _mm256_min_ps(mind, d3);
-    maxd = _mm256_max_ps(_mm256_min_ps(maxd, d4), mind);
+    maxd = simd_clamp_ps(maxd, mind, d4);
     mind = _mm256_min_ps(mind, d4);
-    maxd = _mm256_max_ps(_mm256_min_ps(maxd, d5), mind);
+    maxd = simd_clamp_ps(maxd, mind, d5);
     mind = _mm256_min_ps(mind, d5);
-    maxd = _mm256_max_ps(_mm256_min_ps(maxd, d6), mind);
+    maxd = simd_clamp_ps(maxd, mind, d6);
     mind = _mm256_min_ps(mind, d6);
-    maxd = _mm256_max_ps(_mm256_min_ps(maxd, d7), mind);
+    maxd = simd_clamp_ps(maxd, mind, d7);
     __m256 temp = _mm256_min_ps(orig, _mm256_add_ps(pix1_1, maxd));
     temp = _mm256_max_ps(temp, _mm256_sub_ps(pix1_1, maxd));
     _mm256_storeu_ps(ptrd + x, temp);
@@ -26695,7 +26743,7 @@ static void repair_mode21_8(
     __m256i u1 = _mm256_max_epu8(_mm256_subs_epu8(mal1, pix1_1), _mm256_subs_epu8(pix1_1, mil1));
     __m256i u2 = _mm256_max_epu8(_mm256_subs_epu8(mal2, pix1_1), _mm256_subs_epu8(pix1_1, mil2));
     __m256i u3 = _mm256_max_epu8(_mm256_subs_epu8(mal3, pix1_1), _mm256_subs_epu8(pix1_1, mil3));
-    __m256i minu = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(u0, u1), u2), u3);
+    __m256i minu = _mm256_min_epu8(_mm256_min_epu8(u0, u1), _mm256_min_epu8(u2, u3));
     __m256i temp = _mm256_min_epu8(orig, _mm256_adds_epu8(pix1_1, minu));
     temp = _mm256_max_epu8(temp, _mm256_subs_epu8(pix1_1, minu));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -26729,7 +26777,7 @@ static void repair_mode21_16(
     __m256i u1 = _mm256_max_epu16(_mm256_subs_epu16(mal1, pix1_1), _mm256_subs_epu16(pix1_1, mil1));
     __m256i u2 = _mm256_max_epu16(_mm256_subs_epu16(mal2, pix1_1), _mm256_subs_epu16(pix1_1, mil2));
     __m256i u3 = _mm256_max_epu16(_mm256_subs_epu16(mal3, pix1_1), _mm256_subs_epu16(pix1_1, mil3));
-    __m256i minu = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(u0, u1), u2), u3);
+    __m256i minu = _mm256_min_epu16(_mm256_min_epu16(u0, u1), _mm256_min_epu16(u2, u3));
     __m256i temp = _mm256_min_epu16(orig, _mm256_adds_epu16(pix1_1, minu));
     temp = _mm256_max_epu16(temp, _mm256_subs_epu16(pix1_1, minu));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -26741,7 +26789,6 @@ static void repair_mode21_32(
     const float* ptrs0 = (const float*)srcp0;
     const float* ptrs1 = (const float*)srcp1;
     float* ptrd = (float*)dstp;
-    __m256 zero = _mm256_setzero_ps();
     __m256 orig = _mm256_loadu_ps(ptrs0 + x);
     __m256 pix0_0 = _mm256_loadu_ps(ptrs1 - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs1 - stride + x);
@@ -26760,11 +26807,11 @@ static void repair_mode21_32(
     __m256 mil2 = _mm256_min_ps(pix0_2, pix2_0);
     __m256 mal3 = _mm256_max_ps(pix1_0, pix1_2);
     __m256 mil3 = _mm256_min_ps(pix1_0, pix1_2);
-    __m256 u0 = _mm256_max_ps(_mm256_max_ps(_mm256_sub_ps(mal0, pix1_1), _mm256_sub_ps(pix1_1, mil0)), zero);
-    __m256 u1 = _mm256_max_ps(_mm256_max_ps(_mm256_sub_ps(mal1, pix1_1), _mm256_sub_ps(pix1_1, mil1)), zero);
-    __m256 u2 = _mm256_max_ps(_mm256_max_ps(_mm256_sub_ps(mal2, pix1_1), _mm256_sub_ps(pix1_1, mil2)), zero);
-    __m256 u3 = _mm256_max_ps(_mm256_max_ps(_mm256_sub_ps(mal3, pix1_1), _mm256_sub_ps(pix1_1, mil3)), zero);
-    __m256 minu = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(u0, u1), u2), u3);
+    __m256 u0 = _mm256_max_ps(simd_sub_zero_ps(mal0, pix1_1), simd_sub_zero_ps(pix1_1, mil0));
+    __m256 u1 = _mm256_max_ps(simd_sub_zero_ps(mal1, pix1_1), simd_sub_zero_ps(pix1_1, mil1));
+    __m256 u2 = _mm256_max_ps(simd_sub_zero_ps(mal2, pix1_1), simd_sub_zero_ps(pix1_1, mil2));
+    __m256 u3 = _mm256_max_ps(simd_sub_zero_ps(mal3, pix1_1), simd_sub_zero_ps(pix1_1, mil3));
+    __m256 minu = _mm256_min_ps(_mm256_min_ps(u0, u1), _mm256_min_ps(u2, u3));
     __m256 temp = _mm256_min_ps(orig, _mm256_add_ps(pix1_1, minu));
     temp = _mm256_max_ps(temp, _mm256_sub_ps(pix1_1, minu));
     _mm256_storeu_ps(ptrd + x, temp);
@@ -26786,16 +26833,18 @@ static void repair_mode22_8(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu8(orig, pix0_0), _mm256_subs_epu8(pix0_0, orig));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu8(orig, pix0_1), _mm256_subs_epu8(pix0_1, orig));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu8(orig, pix0_2), _mm256_subs_epu8(pix0_2, orig));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu8(orig, pix1_0), _mm256_subs_epu8(pix1_0, orig));
-    __m256i d4 = _mm256_or_si256(_mm256_subs_epu8(orig, pix1_2), _mm256_subs_epu8(pix1_2, orig));
-    __m256i d5 = _mm256_or_si256(_mm256_subs_epu8(orig, pix2_0), _mm256_subs_epu8(pix2_0, orig));
-    __m256i d6 = _mm256_or_si256(_mm256_subs_epu8(orig, pix2_1), _mm256_subs_epu8(pix2_1, orig));
-    __m256i d7 = _mm256_or_si256(_mm256_subs_epu8(orig, pix2_2), _mm256_subs_epu8(pix2_2, orig));
-    __m256i mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(d0, d1), d2), d3);
-    mind = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mind, d4), d5), d6), d7);
+    __m256i d0 = simd_abs_diff_epu8(orig, pix0_0);
+    __m256i d1 = simd_abs_diff_epu8(orig, pix0_1);
+    __m256i d2 = simd_abs_diff_epu8(orig, pix0_2);
+    __m256i d3 = simd_abs_diff_epu8(orig, pix1_0);
+    __m256i d4 = simd_abs_diff_epu8(orig, pix1_2);
+    __m256i d5 = simd_abs_diff_epu8(orig, pix2_0);
+    __m256i d6 = simd_abs_diff_epu8(orig, pix2_1);
+    __m256i d7 = simd_abs_diff_epu8(orig, pix2_2);
+    __m256i mind = _mm256_min_epu8(
+        _mm256_min_epu8(_mm256_min_epu8(d0, d1), _mm256_min_epu8(d2, d3)),
+        _mm256_min_epu8(_mm256_min_epu8(d4, d5), _mm256_min_epu8(d6, d7))
+    );
     __m256i temp = _mm256_min_epu8(pix1_1, _mm256_adds_epu8(orig, mind));
     temp = _mm256_max_epu8(temp, _mm256_subs_epu8(orig, mind));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -26817,16 +26866,18 @@ static void repair_mode22_16(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu16(orig, pix0_0), _mm256_subs_epu16(pix0_0, orig));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu16(orig, pix0_1), _mm256_subs_epu16(pix0_1, orig));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu16(orig, pix0_2), _mm256_subs_epu16(pix0_2, orig));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu16(orig, pix1_0), _mm256_subs_epu16(pix1_0, orig));
-    __m256i d4 = _mm256_or_si256(_mm256_subs_epu16(orig, pix1_2), _mm256_subs_epu16(pix1_2, orig));
-    __m256i d5 = _mm256_or_si256(_mm256_subs_epu16(orig, pix2_0), _mm256_subs_epu16(pix2_0, orig));
-    __m256i d6 = _mm256_or_si256(_mm256_subs_epu16(orig, pix2_1), _mm256_subs_epu16(pix2_1, orig));
-    __m256i d7 = _mm256_or_si256(_mm256_subs_epu16(orig, pix2_2), _mm256_subs_epu16(pix2_2, orig));
-    __m256i mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(d0, d1), d2), d3);
-    mind = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mind, d4), d5), d6), d7);
+    __m256i d0 = simd_abs_diff_epu16(orig, pix0_0);
+    __m256i d1 = simd_abs_diff_epu16(orig, pix0_1);
+    __m256i d2 = simd_abs_diff_epu16(orig, pix0_2);
+    __m256i d3 = simd_abs_diff_epu16(orig, pix1_0);
+    __m256i d4 = simd_abs_diff_epu16(orig, pix1_2);
+    __m256i d5 = simd_abs_diff_epu16(orig, pix2_0);
+    __m256i d6 = simd_abs_diff_epu16(orig, pix2_1);
+    __m256i d7 = simd_abs_diff_epu16(orig, pix2_2);
+    __m256i mind = _mm256_min_epu16(
+        _mm256_min_epu16(_mm256_min_epu16(d0, d1), _mm256_min_epu16(d2, d3)),
+        _mm256_min_epu16(_mm256_min_epu16(d4, d5), _mm256_min_epu16(d6, d7))
+    );
     __m256i temp = _mm256_min_epu16(pix1_1, _mm256_adds_epu16(orig, mind));
     temp = _mm256_max_epu16(temp, _mm256_subs_epu16(orig, mind));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -26848,16 +26899,18 @@ static void repair_mode22_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs1 + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
-    __m256 d0 = simd_abs_ps(_mm256_sub_ps(orig, pix0_0));
-    __m256 d1 = simd_abs_ps(_mm256_sub_ps(orig, pix0_1));
-    __m256 d2 = simd_abs_ps(_mm256_sub_ps(orig, pix0_2));
-    __m256 d3 = simd_abs_ps(_mm256_sub_ps(orig, pix1_0));
-    __m256 d4 = simd_abs_ps(_mm256_sub_ps(orig, pix1_2));
-    __m256 d5 = simd_abs_ps(_mm256_sub_ps(orig, pix2_0));
-    __m256 d6 = simd_abs_ps(_mm256_sub_ps(orig, pix2_1));
-    __m256 d7 = simd_abs_ps(_mm256_sub_ps(orig, pix2_2));
-    __m256 mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(d0, d1), d2), d3);
-    mind = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mind, d4), d5), d6), d7);
+    __m256 d0 = simd_abs_diff_ps(orig, pix0_0);
+    __m256 d1 = simd_abs_diff_ps(orig, pix0_1);
+    __m256 d2 = simd_abs_diff_ps(orig, pix0_2);
+    __m256 d3 = simd_abs_diff_ps(orig, pix1_0);
+    __m256 d4 = simd_abs_diff_ps(orig, pix1_2);
+    __m256 d5 = simd_abs_diff_ps(orig, pix2_0);
+    __m256 d6 = simd_abs_diff_ps(orig, pix2_1);
+    __m256 d7 = simd_abs_diff_ps(orig, pix2_2);
+    __m256 mind = _mm256_min_ps(
+        _mm256_min_ps(_mm256_min_ps(d0, d1), _mm256_min_ps(d2, d3)),
+        _mm256_min_ps(_mm256_min_ps(d4, d5), _mm256_min_ps(d6, d7))
+    );
     __m256 temp = _mm256_min_ps(pix1_1, _mm256_add_ps(orig, mind));
     temp = _mm256_max_ps(temp, _mm256_sub_ps(orig, mind));
     _mm256_storeu_ps(ptrd + x, temp);
@@ -26879,27 +26932,27 @@ static void repair_mode23_8(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu8(orig, pix0_0), _mm256_subs_epu8(pix0_0, orig));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu8(orig, pix0_1), _mm256_subs_epu8(pix0_1, orig));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu8(orig, pix0_2), _mm256_subs_epu8(pix0_2, orig));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu8(orig, pix1_0), _mm256_subs_epu8(pix1_0, orig));
-    __m256i d4 = _mm256_or_si256(_mm256_subs_epu8(orig, pix1_2), _mm256_subs_epu8(pix1_2, orig));
-    __m256i d5 = _mm256_or_si256(_mm256_subs_epu8(orig, pix2_0), _mm256_subs_epu8(pix2_0, orig));
-    __m256i d6 = _mm256_or_si256(_mm256_subs_epu8(orig, pix2_1), _mm256_subs_epu8(pix2_1, orig));
-    __m256i d7 = _mm256_or_si256(_mm256_subs_epu8(orig, pix2_2), _mm256_subs_epu8(pix2_2, orig));
+    __m256i d0 = simd_abs_diff_epu8(orig, pix0_0);
+    __m256i d1 = simd_abs_diff_epu8(orig, pix0_1);
+    __m256i d2 = simd_abs_diff_epu8(orig, pix0_2);
+    __m256i d3 = simd_abs_diff_epu8(orig, pix1_0);
+    __m256i d4 = simd_abs_diff_epu8(orig, pix1_2);
+    __m256i d5 = simd_abs_diff_epu8(orig, pix2_0);
+    __m256i d6 = simd_abs_diff_epu8(orig, pix2_1);
+    __m256i d7 = simd_abs_diff_epu8(orig, pix2_2);
     __m256i maxd = _mm256_max_epu8(d0, d1);
     __m256i mind = _mm256_min_epu8(d0, d1);
-    maxd = _mm256_max_epu8(_mm256_min_epu8(maxd, d2), mind);
+    maxd = simd_clamp_epu8(maxd, mind, d2);
     mind = _mm256_min_epu8(mind, d2);
-    maxd = _mm256_max_epu8(_mm256_min_epu8(maxd, d3), mind);
+    maxd = simd_clamp_epu8(maxd, mind, d3);
     mind = _mm256_min_epu8(mind, d3);
-    maxd = _mm256_max_epu8(_mm256_min_epu8(maxd, d4), mind);
+    maxd = simd_clamp_epu8(maxd, mind, d4);
     mind = _mm256_min_epu8(mind, d4);
-    maxd = _mm256_max_epu8(_mm256_min_epu8(maxd, d5), mind);
+    maxd = simd_clamp_epu8(maxd, mind, d5);
     mind = _mm256_min_epu8(mind, d5);
-    maxd = _mm256_max_epu8(_mm256_min_epu8(maxd, d6), mind);
+    maxd = simd_clamp_epu8(maxd, mind, d6);
     mind = _mm256_min_epu8(mind, d6);
-    maxd = _mm256_max_epu8(_mm256_min_epu8(maxd, d7), mind);
+    maxd = simd_clamp_epu8(maxd, mind, d7);
     __m256i temp = _mm256_min_epu8(pix1_1, _mm256_adds_epu8(orig, maxd));
     temp = _mm256_max_epu8(temp, _mm256_subs_epu8(orig, maxd));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -26921,27 +26974,27 @@ static void repair_mode23_16(
     __m256i pix2_0 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x - 1));
     __m256i pix2_1 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x));
     __m256i pix2_2 = _mm256_loadu_si256((const __m256i*)(ptrs1 + stride + x + 1));
-    __m256i d0 = _mm256_or_si256(_mm256_subs_epu16(orig, pix0_0), _mm256_subs_epu16(pix0_0, orig));
-    __m256i d1 = _mm256_or_si256(_mm256_subs_epu16(orig, pix0_1), _mm256_subs_epu16(pix0_1, orig));
-    __m256i d2 = _mm256_or_si256(_mm256_subs_epu16(orig, pix0_2), _mm256_subs_epu16(pix0_2, orig));
-    __m256i d3 = _mm256_or_si256(_mm256_subs_epu16(orig, pix1_0), _mm256_subs_epu16(pix1_0, orig));
-    __m256i d4 = _mm256_or_si256(_mm256_subs_epu16(orig, pix1_2), _mm256_subs_epu16(pix1_2, orig));
-    __m256i d5 = _mm256_or_si256(_mm256_subs_epu16(orig, pix2_0), _mm256_subs_epu16(pix2_0, orig));
-    __m256i d6 = _mm256_or_si256(_mm256_subs_epu16(orig, pix2_1), _mm256_subs_epu16(pix2_1, orig));
-    __m256i d7 = _mm256_or_si256(_mm256_subs_epu16(orig, pix2_2), _mm256_subs_epu16(pix2_2, orig));
+    __m256i d0 = simd_abs_diff_epu16(orig, pix0_0);
+    __m256i d1 = simd_abs_diff_epu16(orig, pix0_1);
+    __m256i d2 = simd_abs_diff_epu16(orig, pix0_2);
+    __m256i d3 = simd_abs_diff_epu16(orig, pix1_0);
+    __m256i d4 = simd_abs_diff_epu16(orig, pix1_2);
+    __m256i d5 = simd_abs_diff_epu16(orig, pix2_0);
+    __m256i d6 = simd_abs_diff_epu16(orig, pix2_1);
+    __m256i d7 = simd_abs_diff_epu16(orig, pix2_2);
     __m256i maxd = _mm256_max_epu16(d0, d1);
     __m256i mind = _mm256_min_epu16(d0, d1);
-    maxd = _mm256_max_epu16(_mm256_min_epu16(maxd, d2), mind);
+    maxd = simd_clamp_epu16(maxd, mind, d2);
     mind = _mm256_min_epu16(mind, d2);
-    maxd = _mm256_max_epu16(_mm256_min_epu16(maxd, d3), mind);
+    maxd = simd_clamp_epu16(maxd, mind, d3);
     mind = _mm256_min_epu16(mind, d3);
-    maxd = _mm256_max_epu16(_mm256_min_epu16(maxd, d4), mind);
+    maxd = simd_clamp_epu16(maxd, mind, d4);
     mind = _mm256_min_epu16(mind, d4);
-    maxd = _mm256_max_epu16(_mm256_min_epu16(maxd, d5), mind);
+    maxd = simd_clamp_epu16(maxd, mind, d5);
     mind = _mm256_min_epu16(mind, d5);
-    maxd = _mm256_max_epu16(_mm256_min_epu16(maxd, d6), mind);
+    maxd = simd_clamp_epu16(maxd, mind, d6);
     mind = _mm256_min_epu16(mind, d6);
-    maxd = _mm256_max_epu16(_mm256_min_epu16(maxd, d7), mind);
+    maxd = simd_clamp_epu16(maxd, mind, d7);
     __m256i temp = _mm256_min_epu16(pix1_1, _mm256_adds_epu16(orig, maxd));
     temp = _mm256_max_epu16(temp, _mm256_subs_epu16(orig, maxd));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -26963,27 +27016,27 @@ static void repair_mode23_32(
     __m256 pix2_0 = _mm256_loadu_ps(ptrs1 + stride + x - 1);
     __m256 pix2_1 = _mm256_loadu_ps(ptrs1 + stride + x);
     __m256 pix2_2 = _mm256_loadu_ps(ptrs1 + stride + x + 1);
-    __m256 d0 = simd_abs_ps(_mm256_sub_ps(orig, pix0_0));
-    __m256 d1 = simd_abs_ps(_mm256_sub_ps(orig, pix0_1));
-    __m256 d2 = simd_abs_ps(_mm256_sub_ps(orig, pix0_2));
-    __m256 d3 = simd_abs_ps(_mm256_sub_ps(orig, pix1_0));
-    __m256 d4 = simd_abs_ps(_mm256_sub_ps(orig, pix1_2));
-    __m256 d5 = simd_abs_ps(_mm256_sub_ps(orig, pix2_0));
-    __m256 d6 = simd_abs_ps(_mm256_sub_ps(orig, pix2_1));
-    __m256 d7 = simd_abs_ps(_mm256_sub_ps(orig, pix2_2));
+    __m256 d0 = simd_abs_diff_ps(orig, pix0_0);
+    __m256 d1 = simd_abs_diff_ps(orig, pix0_1);
+    __m256 d2 = simd_abs_diff_ps(orig, pix0_2);
+    __m256 d3 = simd_abs_diff_ps(orig, pix1_0);
+    __m256 d4 = simd_abs_diff_ps(orig, pix1_2);
+    __m256 d5 = simd_abs_diff_ps(orig, pix2_0);
+    __m256 d6 = simd_abs_diff_ps(orig, pix2_1);
+    __m256 d7 = simd_abs_diff_ps(orig, pix2_2);
     __m256 maxd = _mm256_max_ps(d0, d1);
     __m256 mind = _mm256_min_ps(d0, d1);
-    maxd = _mm256_max_ps(_mm256_min_ps(maxd, d2), mind);
+    maxd = simd_clamp_ps(maxd, mind, d2);
     mind = _mm256_min_ps(mind, d2);
-    maxd = _mm256_max_ps(_mm256_min_ps(maxd, d3), mind);
+    maxd = simd_clamp_ps(maxd, mind, d3);
     mind = _mm256_min_ps(mind, d3);
-    maxd = _mm256_max_ps(_mm256_min_ps(maxd, d4), mind);
+    maxd = simd_clamp_ps(maxd, mind, d4);
     mind = _mm256_min_ps(mind, d4);
-    maxd = _mm256_max_ps(_mm256_min_ps(maxd, d5), mind);
+    maxd = simd_clamp_ps(maxd, mind, d5);
     mind = _mm256_min_ps(mind, d5);
-    maxd = _mm256_max_ps(_mm256_min_ps(maxd, d6), mind);
+    maxd = simd_clamp_ps(maxd, mind, d6);
     mind = _mm256_min_ps(mind, d6);
-    maxd = _mm256_max_ps(_mm256_min_ps(maxd, d7), mind);
+    maxd = simd_clamp_ps(maxd, mind, d7);
     __m256 temp = _mm256_min_ps(pix1_1, _mm256_add_ps(orig, maxd));
     temp = _mm256_max_ps(temp, _mm256_sub_ps(orig, maxd));
     _mm256_storeu_ps(ptrd + x, temp);
@@ -27017,7 +27070,7 @@ static void repair_mode24_8(
     __m256i u1 = _mm256_max_epu8(_mm256_subs_epu8(mal1, orig), _mm256_subs_epu8(orig, mil1));
     __m256i u2 = _mm256_max_epu8(_mm256_subs_epu8(mal2, orig), _mm256_subs_epu8(orig, mil2));
     __m256i u3 = _mm256_max_epu8(_mm256_subs_epu8(mal3, orig), _mm256_subs_epu8(orig, mil3));
-    __m256i minu = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(u0, u1), u2), u3);
+    __m256i minu = _mm256_min_epu8(_mm256_min_epu8(u0, u1), _mm256_min_epu8(u2, u3));
     __m256i temp = _mm256_min_epu8(pix1_1, _mm256_adds_epu8(orig, minu));
     temp = _mm256_max_epu8(temp, _mm256_subs_epu8(orig, minu));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -27051,7 +27104,7 @@ static void repair_mode24_16(
     __m256i u1 = _mm256_max_epu16(_mm256_subs_epu16(mal1, orig), _mm256_subs_epu16(orig, mil1));
     __m256i u2 = _mm256_max_epu16(_mm256_subs_epu16(mal2, orig), _mm256_subs_epu16(orig, mil2));
     __m256i u3 = _mm256_max_epu16(_mm256_subs_epu16(mal3, orig), _mm256_subs_epu16(orig, mil3));
-    __m256i minu = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(u0, u1), u2), u3);
+    __m256i minu = _mm256_min_epu16(_mm256_min_epu16(u0, u1), _mm256_min_epu16(u2, u3));
     __m256i temp = _mm256_min_epu16(pix1_1, _mm256_adds_epu16(orig, minu));
     temp = _mm256_max_epu16(temp, _mm256_subs_epu16(orig, minu));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -27063,7 +27116,6 @@ static void repair_mode24_32(
     const float* ptrs0 = (const float*)srcp0;
     const float* ptrs1 = (const float*)srcp1;
     float* ptrd = (float*)dstp;
-    __m256 zero = _mm256_setzero_ps();
     __m256 orig = _mm256_loadu_ps(ptrs0 + x);
     __m256 pix0_0 = _mm256_loadu_ps(ptrs1 - stride + x - 1);
     __m256 pix0_1 = _mm256_loadu_ps(ptrs1 - stride + x);
@@ -27082,11 +27134,11 @@ static void repair_mode24_32(
     __m256 mil2 = _mm256_min_ps(pix0_2, pix2_0);
     __m256 mal3 = _mm256_max_ps(pix1_0, pix1_2);
     __m256 mil3 = _mm256_min_ps(pix1_0, pix1_2);
-    __m256 u0 = _mm256_max_ps(_mm256_max_ps(_mm256_sub_ps(mal0, orig), _mm256_sub_ps(orig, mil0)), zero);
-    __m256 u1 = _mm256_max_ps(_mm256_max_ps(_mm256_sub_ps(mal1, orig), _mm256_sub_ps(orig, mil1)), zero);
-    __m256 u2 = _mm256_max_ps(_mm256_max_ps(_mm256_sub_ps(mal2, orig), _mm256_sub_ps(orig, mil2)), zero);
-    __m256 u3 = _mm256_max_ps(_mm256_max_ps(_mm256_sub_ps(mal3, orig), _mm256_sub_ps(orig, mil3)), zero);
-    __m256 minu = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(u0, u1), u2), u3);
+    __m256 u0 = _mm256_max_ps(simd_sub_zero_ps(mal0, orig), simd_sub_zero_ps(orig, mil0));
+    __m256 u1 = _mm256_max_ps(simd_sub_zero_ps(mal1, orig), simd_sub_zero_ps(orig, mil1));
+    __m256 u2 = _mm256_max_ps(simd_sub_zero_ps(mal2, orig), simd_sub_zero_ps(orig, mil2));
+    __m256 u3 = _mm256_max_ps(simd_sub_zero_ps(mal3, orig), simd_sub_zero_ps(orig, mil3));
+    __m256 minu = _mm256_min_ps(_mm256_min_ps(u0, u1), _mm256_min_ps(u2, u3));
     __m256 temp = _mm256_min_ps(pix1_1, _mm256_add_ps(orig, minu));
     temp = _mm256_max_ps(temp, _mm256_sub_ps(orig, minu));
     _mm256_storeu_ps(ptrd + x, temp);
@@ -27116,8 +27168,8 @@ static void repair_mode26_8(
     __m256i mil2 = _mm256_min_epu8(pix0_2, pix1_2);
     __m256i mal3 = _mm256_max_epu8(pix1_2, pix2_2);
     __m256i mil3 = _mm256_min_epu8(pix1_2, pix2_2);
-    __m256i hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3);
-    __m256i lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3);
+    __m256i hi = _mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3));
+    __m256i lo = _mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3));
     mal0 = _mm256_max_epu8(pix2_1, pix2_2);
     mil0 = _mm256_min_epu8(pix2_1, pix2_2);
     mal1 = _mm256_max_epu8(pix2_0, pix2_1);
@@ -27126,8 +27178,8 @@ static void repair_mode26_8(
     mil2 = _mm256_min_epu8(pix1_0, pix2_0);
     mal3 = _mm256_max_epu8(pix0_0, pix1_0);
     mil3 = _mm256_min_epu8(pix0_0, pix1_0);
-    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3)), hi);
+    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3)), lo);
     __m256i temp = _mm256_min_epu8(orig, _mm256_max_epu8(_mm256_max_epu8(hi, lo), pix1_1));
     temp = _mm256_max_epu8(temp, _mm256_min_epu8(_mm256_min_epu8(hi, lo), pix1_1));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -27157,8 +27209,8 @@ static void repair_mode26_16(
     __m256i mil2 = _mm256_min_epu16(pix0_2, pix1_2);
     __m256i mal3 = _mm256_max_epu16(pix1_2, pix2_2);
     __m256i mil3 = _mm256_min_epu16(pix1_2, pix2_2);
-    __m256i hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3);
-    __m256i lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3);
+    __m256i hi = _mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3));
+    __m256i lo = _mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3));
     mal0 = _mm256_max_epu16(pix2_1, pix2_2);
     mil0 = _mm256_min_epu16(pix2_1, pix2_2);
     mal1 = _mm256_max_epu16(pix2_0, pix2_1);
@@ -27167,8 +27219,8 @@ static void repair_mode26_16(
     mil2 = _mm256_min_epu16(pix1_0, pix2_0);
     mal3 = _mm256_max_epu16(pix0_0, pix1_0);
     mil3 = _mm256_min_epu16(pix0_0, pix1_0);
-    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3)), hi);
+    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3)), lo);
     __m256i temp = _mm256_min_epu16(orig, _mm256_max_epu16(_mm256_max_epu16(hi, lo), pix1_1));
     temp = _mm256_max_epu16(temp, _mm256_min_epu16(_mm256_min_epu16(hi, lo), pix1_1));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -27198,8 +27250,8 @@ static void repair_mode26_32(
     __m256 mil2 = _mm256_min_ps(pix0_2, pix1_2);
     __m256 mal3 = _mm256_max_ps(pix1_2, pix2_2);
     __m256 mil3 = _mm256_min_ps(pix1_2, pix2_2);
-    __m256 hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3);
-    __m256 lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3);
+    __m256 hi = _mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3));
+    __m256 lo = _mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3));
     mal0 = _mm256_max_ps(pix2_1, pix2_2);
     mil0 = _mm256_min_ps(pix2_1, pix2_2);
     mal1 = _mm256_max_ps(pix2_0, pix2_1);
@@ -27208,8 +27260,8 @@ static void repair_mode26_32(
     mil2 = _mm256_min_ps(pix1_0, pix2_0);
     mal3 = _mm256_max_ps(pix0_0, pix1_0);
     mil3 = _mm256_min_ps(pix0_0, pix1_0);
-    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3)), hi);
+    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3)), lo);
     __m256 temp = _mm256_min_ps(orig, _mm256_max_ps(_mm256_max_ps(hi, lo), pix1_1));
     temp = _mm256_max_ps(temp, _mm256_min_ps(_mm256_min_ps(hi, lo), pix1_1));
     _mm256_storeu_ps(ptrd + x, temp);
@@ -27239,8 +27291,8 @@ static void repair_mode27_8(
     __m256i mil2 = _mm256_min_epu8(pix2_1, pix2_2);
     __m256i mal3 = _mm256_max_epu8(pix0_1, pix2_1);
     __m256i mil3 = _mm256_min_epu8(pix0_1, pix2_1);
-    __m256i hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3);
-    __m256i lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3);
+    __m256i hi = _mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3));
+    __m256i lo = _mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3));
     mal0 = _mm256_max_epu8(pix0_1, pix0_2);
     mil0 = _mm256_min_epu8(pix0_1, pix0_2);
     mal1 = _mm256_max_epu8(pix2_0, pix2_1);
@@ -27249,8 +27301,8 @@ static void repair_mode27_8(
     mil2 = _mm256_min_epu8(pix0_2, pix2_0);
     mal3 = _mm256_max_epu8(pix0_2, pix1_2);
     mil3 = _mm256_min_epu8(pix0_2, pix1_2);
-    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3)), hi);
+    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3)), lo);
     mal0 = _mm256_max_epu8(pix1_0, pix2_0);
     mil0 = _mm256_min_epu8(pix1_0, pix2_0);
     mal1 = _mm256_max_epu8(pix1_0, pix1_2);
@@ -27259,8 +27311,8 @@ static void repair_mode27_8(
     mil2 = _mm256_min_epu8(pix1_2, pix2_2);
     mal3 = _mm256_max_epu8(pix0_0, pix1_0);
     mil3 = _mm256_min_epu8(pix0_0, pix1_0);
-    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3)), hi);
+    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3)), lo);
     __m256i temp = _mm256_min_epu8(orig, _mm256_max_epu8(_mm256_max_epu8(hi, lo), pix1_1));
     temp = _mm256_max_epu8(temp, _mm256_min_epu8(_mm256_min_epu8(hi, lo), pix1_1));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -27290,8 +27342,8 @@ static void repair_mode27_16(
     __m256i mil2 = _mm256_min_epu16(pix2_1, pix2_2);
     __m256i mal3 = _mm256_max_epu16(pix0_1, pix2_1);
     __m256i mil3 = _mm256_min_epu16(pix0_1, pix2_1);
-    __m256i hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3);
-    __m256i lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3);
+    __m256i hi = _mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3));
+    __m256i lo = _mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3));
     mal0 = _mm256_max_epu16(pix0_1, pix0_2);
     mil0 = _mm256_min_epu16(pix0_1, pix0_2);
     mal1 = _mm256_max_epu16(pix2_0, pix2_1);
@@ -27300,8 +27352,8 @@ static void repair_mode27_16(
     mil2 = _mm256_min_epu16(pix0_2, pix2_0);
     mal3 = _mm256_max_epu16(pix0_2, pix1_2);
     mil3 = _mm256_min_epu16(pix0_2, pix1_2);
-    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3)), hi);
+    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3)), lo);
     mal0 = _mm256_max_epu16(pix1_0, pix2_0);
     mil0 = _mm256_min_epu16(pix1_0, pix2_0);
     mal1 = _mm256_max_epu16(pix1_0, pix1_2);
@@ -27310,8 +27362,8 @@ static void repair_mode27_16(
     mil2 = _mm256_min_epu16(pix1_2, pix2_2);
     mal3 = _mm256_max_epu16(pix0_0, pix1_0);
     mil3 = _mm256_min_epu16(pix0_0, pix1_0);
-    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3)), hi);
+    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3)), lo);
     __m256i temp = _mm256_min_epu16(orig, _mm256_max_epu16(_mm256_max_epu16(hi, lo), pix1_1));
     temp = _mm256_max_epu16(temp, _mm256_min_epu16(_mm256_min_epu16(hi, lo), pix1_1));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -27341,8 +27393,8 @@ static void repair_mode27_32(
     __m256 mil2 = _mm256_min_ps(pix2_1, pix2_2);
     __m256 mal3 = _mm256_max_ps(pix0_1, pix2_1);
     __m256 mil3 = _mm256_min_ps(pix0_1, pix2_1);
-    __m256 hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3);
-    __m256 lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3);
+    __m256 hi = _mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3));
+    __m256 lo = _mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3));
     mal0 = _mm256_max_ps(pix0_1, pix0_2);
     mil0 = _mm256_min_ps(pix0_1, pix0_2);
     mal1 = _mm256_max_ps(pix2_0, pix2_1);
@@ -27351,8 +27403,8 @@ static void repair_mode27_32(
     mil2 = _mm256_min_ps(pix0_2, pix2_0);
     mal3 = _mm256_max_ps(pix0_2, pix1_2);
     mil3 = _mm256_min_ps(pix0_2, pix1_2);
-    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3)), hi);
+    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3)), lo);
     mal0 = _mm256_max_ps(pix1_0, pix2_0);
     mil0 = _mm256_min_ps(pix1_0, pix2_0);
     mal1 = _mm256_max_ps(pix1_0, pix1_2);
@@ -27361,8 +27413,8 @@ static void repair_mode27_32(
     mil2 = _mm256_min_ps(pix1_2, pix2_2);
     mal3 = _mm256_max_ps(pix0_0, pix1_0);
     mil3 = _mm256_min_ps(pix0_0, pix1_0);
-    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3)), hi);
+    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3)), lo);
     __m256 temp = _mm256_min_ps(orig, _mm256_max_ps(_mm256_max_ps(hi, lo), pix1_1));
     temp = _mm256_max_ps(temp, _mm256_min_ps(_mm256_min_ps(hi, lo), pix1_1));
     _mm256_storeu_ps(ptrd + x, temp);
@@ -27392,8 +27444,8 @@ static void repair_mode28_8(
     __m256i mil2 = _mm256_min_epu8(pix0_2, pix1_2);
     __m256i mal3 = _mm256_max_epu8(pix1_2, pix2_2);
     __m256i mil3 = _mm256_min_epu8(pix1_2, pix2_2);
-    __m256i hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3);
-    __m256i lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3);
+    __m256i hi = _mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3));
+    __m256i lo = _mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3));
     mal0 = _mm256_max_epu8(pix2_1, pix2_2);
     mil0 = _mm256_min_epu8(pix2_1, pix2_2);
     mal1 = _mm256_max_epu8(pix2_0, pix2_1);
@@ -27402,8 +27454,8 @@ static void repair_mode28_8(
     mil2 = _mm256_min_epu8(pix1_0, pix2_0);
     mal3 = _mm256_max_epu8(pix0_0, pix1_0);
     mil3 = _mm256_min_epu8(pix0_0, pix1_0);
-    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3)), hi);
+    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3)), lo);
     mal0 = _mm256_max_epu8(pix0_0, pix2_2);
     mil0 = _mm256_min_epu8(pix0_0, pix2_2);
     mal1 = _mm256_max_epu8(pix0_2, pix2_0);
@@ -27412,8 +27464,8 @@ static void repair_mode28_8(
     mil2 = _mm256_min_epu8(pix0_1, pix2_1);
     mal3 = _mm256_max_epu8(pix1_0, pix1_2);
     mil3 = _mm256_min_epu8(pix1_0, pix1_2);
-    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_epu8(_mm256_min_epu8(_mm256_min_epu8(mal0, mal1), _mm256_min_epu8(mal2, mal3)), hi);
+    lo = _mm256_max_epu8(_mm256_max_epu8(_mm256_max_epu8(mil0, mil1), _mm256_max_epu8(mil2, mil3)), lo);
     __m256i temp = _mm256_min_epu8(orig, _mm256_max_epu8(_mm256_max_epu8(hi, lo), pix1_1));
     temp = _mm256_max_epu8(temp, _mm256_min_epu8(_mm256_min_epu8(hi, lo), pix1_1));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -27443,8 +27495,8 @@ static void repair_mode28_16(
     __m256i mil2 = _mm256_min_epu16(pix0_2, pix1_2);
     __m256i mal3 = _mm256_max_epu16(pix1_2, pix2_2);
     __m256i mil3 = _mm256_min_epu16(pix1_2, pix2_2);
-    __m256i hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3);
-    __m256i lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3);
+    __m256i hi = _mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3));
+    __m256i lo = _mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3));
     mal0 = _mm256_max_epu16(pix2_1, pix2_2);
     mil0 = _mm256_min_epu16(pix2_1, pix2_2);
     mal1 = _mm256_max_epu16(pix2_0, pix2_1);
@@ -27453,8 +27505,8 @@ static void repair_mode28_16(
     mil2 = _mm256_min_epu16(pix1_0, pix2_0);
     mal3 = _mm256_max_epu16(pix0_0, pix1_0);
     mil3 = _mm256_min_epu16(pix0_0, pix1_0);
-    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3)), hi);
+    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3)), lo);
     mal0 = _mm256_max_epu16(pix0_0, pix2_2);
     mil0 = _mm256_min_epu16(pix0_0, pix2_2);
     mal1 = _mm256_max_epu16(pix0_2, pix2_0);
@@ -27463,8 +27515,8 @@ static void repair_mode28_16(
     mil2 = _mm256_min_epu16(pix0_1, pix2_1);
     mal3 = _mm256_max_epu16(pix1_0, pix1_2);
     mil3 = _mm256_min_epu16(pix1_0, pix1_2);
-    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_epu16(_mm256_min_epu16(_mm256_min_epu16(mal0, mal1), _mm256_min_epu16(mal2, mal3)), hi);
+    lo = _mm256_max_epu16(_mm256_max_epu16(_mm256_max_epu16(mil0, mil1), _mm256_max_epu16(mil2, mil3)), lo);
     __m256i temp = _mm256_min_epu16(orig, _mm256_max_epu16(_mm256_max_epu16(hi, lo), pix1_1));
     temp = _mm256_max_epu16(temp, _mm256_min_epu16(_mm256_min_epu16(hi, lo), pix1_1));
     _mm256_storeu_si256((__m256i*)(ptrd + x), temp);
@@ -27494,8 +27546,8 @@ static void repair_mode28_32(
     __m256 mil2 = _mm256_min_ps(pix0_2, pix1_2);
     __m256 mal3 = _mm256_max_ps(pix1_2, pix2_2);
     __m256 mil3 = _mm256_min_ps(pix1_2, pix2_2);
-    __m256 hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3);
-    __m256 lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3);
+    __m256 hi = _mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3));
+    __m256 lo = _mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3));
     mal0 = _mm256_max_ps(pix2_1, pix2_2);
     mil0 = _mm256_min_ps(pix2_1, pix2_2);
     mal1 = _mm256_max_ps(pix2_0, pix2_1);
@@ -27504,8 +27556,8 @@ static void repair_mode28_32(
     mil2 = _mm256_min_ps(pix1_0, pix2_0);
     mal3 = _mm256_max_ps(pix0_0, pix1_0);
     mil3 = _mm256_min_ps(pix0_0, pix1_0);
-    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3)), hi);
+    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3)), lo);
     mal0 = _mm256_max_ps(pix0_0, pix2_2);
     mil0 = _mm256_min_ps(pix0_0, pix2_2);
     mal1 = _mm256_max_ps(pix0_2, pix2_0);
@@ -27514,8 +27566,8 @@ static void repair_mode28_32(
     mil2 = _mm256_min_ps(pix0_1, pix2_1);
     mal3 = _mm256_max_ps(pix1_0, pix1_2);
     mil3 = _mm256_min_ps(pix1_0, pix1_2);
-    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), mal2), mal3), hi);
-    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), mil2), mil3), lo);
+    hi = _mm256_min_ps(_mm256_min_ps(_mm256_min_ps(mal0, mal1), _mm256_min_ps(mal2, mal3)), hi);
+    lo = _mm256_max_ps(_mm256_max_ps(_mm256_max_ps(mil0, mil1), _mm256_max_ps(mil2, mil3)), lo);
     __m256 temp = _mm256_min_ps(orig, _mm256_max_ps(_mm256_max_ps(hi, lo), pix1_1));
     temp = _mm256_max_ps(temp, _mm256_min_ps(_mm256_min_ps(hi, lo), pix1_1));
     _mm256_storeu_ps(ptrd + x, temp);
@@ -27660,8 +27712,8 @@ static void VS_CC RepairCreate(
     const VSMap* in, VSMap* out, void* userData UNUSED, VSCore* core, const VSAPI* vsapi
 ) {
     auto d = std::make_unique<RepairData>(vsapi);
-    d->node0 = vsapi->mapGetNode(in, "clip", 0, nullptr);
-    d->node1 = vsapi->mapGetNode(in, "repairclip", 0, nullptr);
+    d->node0 = vsapi->mapGetNode(in, "clip0", 0, nullptr);
+    d->node1 = vsapi->mapGetNode(in, "clip1", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node0);
     const VSVideoInfo* vi = vsapi->getVideoInfo(d->node1);
     
@@ -27686,9 +27738,10 @@ static void VS_CC RepairCreate(
         return;
     }
     
-    int mode[3] = {2, 2, 2};
+    int mode[3];
     for (int i = 0; i < 3; i++) {
-        mode[i] = (i < m) ? vsapi->mapGetIntSaturated(in, "mode", i, nullptr) : mode[std::max(0, i - 1)];
+        int temp = i ? mode[i - 1] : 2;
+        mode[i] = (i < m) ? vsapi->mapGetIntSaturated(in, "mode", i, nullptr) : temp;
         if (mode[i] < -1 || mode[i] > 28) {
             vsapi->mapSetError(out, "Repair: \"mode\" must be between -1 and 28");
             return;
@@ -39136,15 +39189,15 @@ static void make_diff_32(
     for (int y = 0; y < src_h; y++) {
         int x = 0;
         for (; x < mod8_w; x += 8) {
-            __m256 pix0 = SIMD_CLAMP_PS(_mm256_load_ps(ptrs0 + x), vmin, vmax);
-            __m256 pix1 = SIMD_CLAMP_PS(_mm256_load_ps(ptrs1 + x), vmin, vmax);
-            __m256 res = SIMD_CLAMP_PS(_mm256_add_ps(_mm256_sub_ps(pix0, pix1), half), vmin, vmax);
+            __m256 pix0 = simd_clamp_ps(_mm256_load_ps(ptrs0 + x), vmin, vmax);
+            __m256 pix1 = simd_clamp_ps(_mm256_load_ps(ptrs1 + x), vmin, vmax);
+            __m256 res = simd_clamp_ps(_mm256_add_ps(_mm256_sub_ps(pix0, pix1), half), vmin, vmax);
             _mm256_stream_ps(ptrd + x, res);
         }
         if (tail) {
-            __m256 pix0 = SIMD_CLAMP_PS(_mm256_maskload_ps(ptrs0 + x, tail_mask), vmin, vmax);
-            __m256 pix1 = SIMD_CLAMP_PS(_mm256_maskload_ps(ptrs1 + x, tail_mask), vmin, vmax);
-            __m256 res = SIMD_CLAMP_PS(_mm256_add_ps(_mm256_sub_ps(pix0, pix1), half), vmin, vmax);
+            __m256 pix0 = simd_clamp_ps(_mm256_maskload_ps(ptrs0 + x, tail_mask), vmin, vmax);
+            __m256 pix1 = simd_clamp_ps(_mm256_maskload_ps(ptrs1 + x, tail_mask), vmin, vmax);
+            __m256 res = simd_clamp_ps(_mm256_add_ps(_mm256_sub_ps(pix0, pix1), half), vmin, vmax);
             _mm256_stream_ps(ptrd + x, res);
         }
         ptrs0 += stride;
@@ -39321,15 +39374,15 @@ static void merge_diff_32(
     for (int y = 0; y < src_h; y++) {
         int x = 0;
         for (; x < mod8_w; x += 8) {
-            __m256 pix0 = SIMD_CLAMP_PS(_mm256_load_ps(ptrs0 + x), vmin, vmax);
-            __m256 pix1 = SIMD_CLAMP_PS(_mm256_load_ps(ptrs1 + x), vmin, vmax);
-            __m256 res = SIMD_CLAMP_PS(_mm256_sub_ps(_mm256_add_ps(pix0, pix1), half), vmin, vmax);
+            __m256 pix0 = simd_clamp_ps(_mm256_load_ps(ptrs0 + x), vmin, vmax);
+            __m256 pix1 = simd_clamp_ps(_mm256_load_ps(ptrs1 + x), vmin, vmax);
+            __m256 res = simd_clamp_ps(_mm256_sub_ps(_mm256_add_ps(pix0, pix1), half), vmin, vmax);
             _mm256_stream_ps(ptrd + x, res);
         }
         if (tail) {
-            __m256 pix0 = SIMD_CLAMP_PS(_mm256_maskload_ps(ptrs0 + x, tail_mask), vmin, vmax);
-            __m256 pix1 = SIMD_CLAMP_PS(_mm256_maskload_ps(ptrs1 + x, tail_mask), vmin, vmax);
-            __m256 res = SIMD_CLAMP_PS(_mm256_sub_ps(_mm256_add_ps(pix0, pix1), half), vmin, vmax);
+            __m256 pix0 = simd_clamp_ps(_mm256_maskload_ps(ptrs0 + x, tail_mask), vmin, vmax);
+            __m256 pix1 = simd_clamp_ps(_mm256_maskload_ps(ptrs1 + x, tail_mask), vmin, vmax);
+            __m256 res = simd_clamp_ps(_mm256_sub_ps(_mm256_add_ps(pix0, pix1), half), vmin, vmax);
             _mm256_stream_ps(ptrd + x, res);
         }
         ptrs0 += stride;
@@ -39926,7 +39979,7 @@ static void VS_CC BinarizeCreate(
 }
 
 VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI* vspapi) {
-    vspapi->configPlugin("com.artyfox.plugins", "artyfox", "A disjointed set of filters", VS_MAKE_VERSION(25, 2), VAPOURSYNTH_API_VERSION, 0, plugin);
+    vspapi->configPlugin("com.artyfox.plugins", "artyfox", "A disjointed set of filters", VS_MAKE_VERSION(26, 0), VAPOURSYNTH_API_VERSION, 0, plugin);
     vspapi->registerFunction(
         "BitDepth",
         "clip:vnode;"
@@ -40081,8 +40134,8 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin* plugin, const VSPLUGINAPI
     );
     vspapi->registerFunction(
         "Repair",
-        "clip:vnode;"
-        "repairclip:vnode;"
+        "clip0:vnode;"
+        "clip1:vnode;"
         "mode:int[]:opt;",
         "clip:vnode;",
         RepairCreate,

@@ -91,7 +91,7 @@ Implementation of multiple resize functions using double-precision convolution m
   * `bicubic`: Bicubic interpolation.
   * `bilinear`: Bilinear interpolation, used by default.
   * `blackman`: Blackman windowed sinc.
-  * `box`: Box interpolation.
+  * `box`: Box interpolation. `taps` must be in the range from 0.5 to 128, the default value is `0.5`.
   * `gauss`: Gaussian kernel. `p` is specified via the `b` parameter. It must be between 1 and 100, the default value is `30.0`. `taps` must be in the range from 1 to 128, the default value is `4.0`.
   * `kaiser`: Kaiser–Bessel windowed sinc. `beta` (`Pi` * `alpha`) is specified via the `b` parameter. It must be between 0 and 32, the default value is `4.0`.
   * `lanczos`: Lanczos windowed sinc.
@@ -109,7 +109,7 @@ Implementation of multiple resize functions using double-precision convolution m
   * `spline144`: Cubic spline with 12 sample points.
 * `b`: The `b` parameter in the `bicubic` kernel. Defaults to `1/3`.
 * `c`: The `c` parameter in the `bicubic` kernel. Defaults to `1/3`.
-* `taps`: Window radius value for `blackman`, `box`, `gauss`, `kaiser`, `lanczos`, `nuttall`, `sinc` and `spline` kernels. It must be between 1 and 128, the default value is `3.0` (except for `gauss`).
+* `taps`: Window radius value for `blackman`, `box`, `gauss`, `kaiser`, `lanczos`, `nuttall`, `sinc` and `spline` kernels. It must be between 1 and 128, the default value is `3.0` (except for `gauss` and `box`).
 * `confine`: A method for representing pixels that are outside the frame. Possible values:
   * `zero`: Pixels outside the frame are considered zero.
   * `inf`: Pixels outside the frame are replaced with the nearest pixels within the frame, used by default.
@@ -147,7 +147,7 @@ Descaling via Tikhonov regularization and Cholesky decomposition ($LL^T$) using 
   * `bicubic`: Bicubic interpolation.
   * `bilinear`: Bilinear interpolation, used by default.
   * `blackman`: Blackman windowed sinc.
-  * `box`: Box interpolation.
+  * `box`: Box interpolation. `taps` must be in the range from 0.5 to 128, the default value is `0.5`.
   * `gauss`: Gaussian kernel. `p` is specified via the `b` parameter. It must be between 1 and 100, the default value is `30.0`. `taps` must be in the range from 1 to 128, the default value is `4.0`.
   * `kaiser`: Kaiser–Bessel windowed sinc. `beta` (`Pi` * `alpha`) is specified via the `b` parameter. It must be between 0 and 32, the default value is `4.0`.
   * `lanczos`: Lanczos windowed sinc.
@@ -165,17 +165,17 @@ Descaling via Tikhonov regularization and Cholesky decomposition ($LL^T$) using 
   * `spline144`: Cubic spline with 12 sample points.
 * `b`: The `b` parameter in the `bicubic` kernel. Defaults to `1/3`.
 * `c`: The `c` parameter in the `bicubic` kernel. Defaults to `1/3`.
-* `taps`: Window radius value for `blackman`, `box`, `gauss`, `kaiser`, `lanczos`, `nuttall`, `sinc` and `spline` kernels. It must be between 1 and 128, the default value is `3.0` (except for `gauss`).
+* `taps`: Window radius value for `blackman`, `box`, `gauss`, `kaiser`, `lanczos`, `nuttall`, `sinc` and `spline` kernels. It must be between 1 and 128, the default value is `3.0` (except for `gauss` and `box`).
 * `confine`: A method for representing pixels that are outside the frame. Possible values:
   * `zero`: Pixels outside the frame are considered zero.
   * `inf`: Pixels outside the frame are replaced with the nearest pixels within the frame, used by default.
   * `mirror`: Pixels outside the frame are considered mirror images of pixels inside the frame.
-* `reg`: Regularization parameters (luma width, luma height, chroma width, chroma height). One parameter is copied to all the others; two are copied to the corresponding chroma axes. Ensures positive definiteness and stability of the solution to the system of equations. Small values ​​can lead to increased noise, quantization artifacts, and ringing. Excessively large values ​​produce a smooth image, suppressing fine details. Default is `1e-8`. Valid range: 2.22e-16 (double epsilon) ≤ `reg` < 1.
+* `reg`: Regularization parameters (luma width, luma height, chroma width, chroma height). One parameter is copied to all the others; two are copied to the corresponding chroma axes. Ensures positive definiteness and stability of the solution to the system of equations. Small values ​​can lead to increased noise, quantization artifacts, and ringing. Excessively large values ​​produce a smooth image, suppressing fine details. Default is `1e-8`. Valid range: 2.22e-16 (`sys.float_info.epsilon`) ≤ `reg` < 1.
 
 ## Convert
 `artyfox.Convert(clip clip, int format[, int matrix="_Matrix" frame property])`
 
-Format conversion. Chroma subsampling is currently supported only for input or output in GRAY.
+Format conversion. Chroma subsampling is currently supported only for input or output in GRAY. This is a minimal implementation designed specifically for neural networks that only accept RGBS input. All other functionality is implemented for research purposes and does not claim to be useful.
 * `clip`: Source clip. Must be RGB, YUV or GRAY. 8-16-bit integer or 32-bit float sample type.
 * `format`: The format ID of the target clip. You can [take it from here](https://www.vapoursynth.com/doc/pythonreference.html#format).
 * `matrix`: The color space matrix of the source clip. By default, it is taken from the `"_Matrix"` frame property. Possible values:
@@ -269,81 +269,63 @@ Median blur with mathematically correct edge processing.
 ## RemoveGrain
 `artyfox.RemoveGrain(clip clip[, int[] mode=[2, 2, 2]])`
 
-Purely spatial denoising function that includes 30 different modes. Mode 13 through 16 are meant for deinterlacing only, they required interlaced content. In general, the filter is similar to that in the RgTool package, and all changes are aimed at increasing the accuracy and speed of the filter.
+Purely spatial denoising function that includes 30 different modes. Mode 13 through 16 are meant for deinterlacing only, they required interlaced content. In general, the filter is similar to that in the RgTool package, and all changes are aimed at increasing the accuracy and speed of the filter. The border pixels (the first and last row and column) are copied.
 * `clip`: The clip to which noise reduction should be applied. Must be RGB, YUV or GRAY. 8-16-bit integer or 32-bit float sample type.
-* `mode`: Noise reduction mode. Can be set separately for each plane. If there are more planes than modes specified, the last mode is copied to the remaining planes. Most modes work with 3x3 blocks with the target pixel in the center of the block. Modes 13-16 work with two rows of three pixels, located above and below the target pixel. The edges of planes with a thickness of one pixel are not processed. Supported modes:
-  * `0`: The plane is copied without changes.
-  * `1`: Clips the pixel with the minimum and maximum of the 8 neighbour pixels.
-  * `2`: Clips the pixel with the second minimum and maximum of the 8 neighbour pixels, used by default.
-  * `3`: Clips the pixel with the third minimum and maximum of the 8 neighbour pixels. Sames as mode 2 but rounded up to third minimum value (but artifact risky).
-  * `4`: Clips the pixel with the fourth minimum and maximum of the 8 neighbour pixels, which is equivalent to a median filter. Sames as mode 2 but rounded up to fourth minimum value (but artifact risky).
-  * `5`: Line-sensitive clipping giving the minimal change. Edge sensitive. Only line pairs are used. Strong edge protection.
-  * `6`: Line-sensitive clipping, intermediate. Edge sensitive. Only line pairs are used. Fairly edge protection.
-  * `7`: Line-sensitive clipping, intermediate. Edge sensitive. Only line pairs are used. Mild edge protection.
-  * `8`: Line-sensitive clipping, intermediate. Edge sensitive. Only line pairs are used. Faint edge protection.
-  * `9`: Line-sensitive clipping on a line where the neighbours pixels are the closest.
-  * `10`: Replaces the target pixel with the closest neighbour. Minimal sharpening.
-  * `11`: [1, 2, 1] horizontal and vertical kernel blur.
-  * `12`: Same as mode 11, but faster and less accurate.
-  * `13`: Bob mode, interpolates top field from the line where the neighbour pixels are the closest.
-  * `14`: Bob mode, interpolates bottom field from the line where the neighbour pixels are the closest.
-  * `15`: Bob mode, interpolates top field. Same as 13 but with a more complicated interpolation formula.
-  * `16`: Bob mode, interpolates bottom field. Same as 14 but with a more complicated interpolation formula.
-  * `17`: Clips the pixel with the minimum and maximum of respectively the maximum and minimum of each pair of opposite neighbor pixels. Same as mode 4 but better edge protection (similar to near artifact free mode 2).
-  * `18`: Line-sensitive clipping using opposite neighbours whose greatest distance from the current pixel is minimal. Same as mode 9 but better edge protection (same as what mode 17 was to mode 4, but in this case to mode 9, and far less denoising than mode 17).
-  * `19`: Blur. Replaces the pixel with the average of its 8 neighbours.
-  * `20`: Blur. Averages the 9 pixels ([1, 1, 1] horizontal and vertical blur).
-  * `21`: Clips pixels using the averages of opposite neighbour. Clipping is done with respect to averages of neighbours. Best for cartoons.
-  * `22`: Same as mode 21 but simpler and faster.
-  * `23`: Small edge and halo removal, but reputed useless. Fixes small (as one pixel wide) haloes.
-  * `24`: Small edge and halo removal, but reputed useless. Same as 23 but considerably more conservative and slightly slower.
-  * `25`: Minimal sharpening.
-  * `26`: Clips the pixel with the minimum and maximum of respectively the maximum and minimum of pixel pairs. Based off mode 17, but preserves corners, but not thin lines.
-  * `27`: Clips the pixel with the minimum and maximum of respectively the maximum and minimum of pixel pairs. Similar to 26 but with 12 pixel pairs instead of 8.
-  * `28`: Clips the pixel with the minimum and maximum of respectively the maximum and minimum of pixel pairs. Similar to 27 but with a bit different pixel pairs. Usually no visual difference from mode 27.
-  * `29`: SmartRG18
-  * `30`: SoftRG18
-
-For the float sample type, no preliminary preparation of the input data, such as aligning the chroma range with the luma or trimming the range to values ​​acceptable by the standard, is performed.
+* `mode`: Noise reduction mode. Can be set separately for each plane. If there are more planes than modes specified, the last mode is copied to the remaining planes. Most modes work with 3x3 blocks with the target pixel in the center of the block. Modes 13-16 work with two rows of three pixels, located above and below the target pixel. Supported modes:
+  * `-1, 0`: The plane is copied without changes.
+  * `1`: Clipped to the range of its 8 neighbours. Same as Undot, but faster (single dots).
+  * `2`: Clipped to the range of the second lowest and second highest neighbour (1x2 spots), used by default.
+  * `3`: As 2, with the third lowest / highest (3 pixel clusters; some artifact risk).
+  * `4`: As 2, with the fourth lowest / highest (up to 2x2 pixel clusters; artifact risk).
+  * `5`: Only the 4 line pairs through the center are used. Strong edge protection.
+  * `6`: As 5, fair edge protection.
+  * `7`: As 5, mild edge protection.
+  * `8`: As 5, faint edge protection.
+  * `9`: As 5, barely any edge protection. Practically a spatial variant of trbarry's ST Median filter.
+  * `10`: Replaced by its nearest neighbour ("very poor denoise sharpener").
+  * `11`: 3x3 kernel (1 2 1, 2 4 2, 1 2 1)/16. Better than Blur(1.0).
+  * `12`: The same kernel computed with averages, faster; differs from mode 11 by at most 1.
+  * `13`: Interpolates the top field (similar to Trbarry's weird bob / Tomsmocomp).
+  * `14`: Interpolates the bottom field.
+  * `15`: As 13, better quality, slightly slower.
+  * `16`: As 14, better quality, slightly slower.
+  * `17`: As 4, but with better edge protection (similar to the almost artifact free mode 2). Probably the best mode of all.
+  * `18`: As 9, but with better edge protection (what 17 is to 4); far less denoising than 17.
+  * `19`: The average of the 8 neighbours (without the center).
+  * `20`: The uniform average of the 3x3 pixels. Better than 19 but slower; very similar to Blur(1.58).
+  * `21`: Clipped to the range of the averages of the neighbour pairs. Best for cartoons.
+  * `22`: As 21, much faster (fastest mode of all).
+  * `23`: Fixes small (one pixel wide) haloes.
+  * `24`: As 23, considerably more conservative, slightly slower. Preferred.
+  * `25`: "Non destructive sharpen".
+  * `26`: SmartRGC: based on mode 17, preserves corners but not thin lines.
+  * `27`: SmartRGCL: as 26, preserves thin lines as well.
+  * `28`: SmartRGCL2: a variant of 27.
+  * `29`: SmartRG18: clamp of the central pixel between the minimum of the maximums and the maximum of the minimums of the neighbors.
+  * `30`: SoftRG18: clamp of the central pixel between the minimum of the maximums and the maximum of the minimums of pairs of opposite neighbors, to which half of the minimum difference of pairs of neighbors was subtracted and added, respectively.
 
 ## Repair
-`artyfox.Repair(clip clip, clip repairclip[, int[] mode=[2, 2, 2]])`
+`artyfox.Repair(clip clip0, clip clip1[, int[] mode=[2, 2, 2]])`
 
-Repairs unwanted artifacts from (but not limited to) RemoveGrain.
-* `clip`: Input clip; known as the reference clip and it's usually the original unprocessed clip. Must be RGB, YUV or GRAY. 8-16-bit integer or 32-bit float sample type.
-* `repairclip`: Input clip to be repaired; usually the processed clip. The width, height, format and number of frames must match the original clip.
-* `mode`: These modes are similar to the RemoveGrain modes but include the center pixel of the reference clip for min/max calculation. Supported modes:
-  * `0`: The plane is copied without changes.
-  * `1`: Clips the source pixel with the Nth minimum and maximum found on the 3×3-pixel square from the reference clip.
-  * `2`: Clips the source pixel with the Nth minimum and maximum found on the 3×3-pixel square from the reference clip, used by default.
-  * `3`: Clips the source pixel with the Nth minimum and maximum found on the 3×3-pixel square from the reference clip.
-  * `4`: Clips the source pixel with the Nth minimum and maximum found on the 3×3-pixel square from the reference clip.
-  * `5`: Line-sensitive clipping giving the minimal change.
-  * `6`: Line-sensitive clipping, intermediate.
-  * `7`: Line-sensitive clipping, intermediate.
-  * `8`: Line-sensitive clipping, intermediate.
-  * `9`: Line-sensitive clipping on a line where the neighbor pixels are the closest.
-  * `10`: Replaces the target pixel with the closest pixel from the 3×3-pixel reference square.
-  * `11`: Same as modes 1–4 but uses min(Nth_min, c) and max(Nth_max, c) for the clipping, where c is the value of the center pixel of the reference clip.
-  * `12`: Same as modes 1–4 but uses min(Nth_min, c) and max(Nth_max, c) for the clipping, where c is the value of the center pixel of the reference clip.
-  * `13`: Same as modes 1–4 but uses min(Nth_min, c) and max(Nth_max, c) for the clipping, where c is the value of the center pixel of the reference clip.
-  * `14`: Same as modes 1–4 but uses min(Nth_min, c) and max(Nth_max, c) for the clipping, where c is the value of the center pixel of the reference clip.
-  * `15`: Clips the source pixels using a clipping pair from the RemoveGrain modes 5 and 6.
-  * `16`: Clips the source pixels using a clipping pair from the RemoveGrain modes 5 and 6.
-  * `17`: Clips the source pixels using a clipping pair from the RemoveGrain modes 17 and 18.
-  * `18`: Clips the source pixels using a clipping pair from the RemoveGrain modes 17 and 18.
-  * `19`: ??
-  * `20`: ??
-  * `21`: ??
-  * `22`: ??
-  * `23`: ??
-  * `24`: ??
+Repairs unwanted artifacts from (but not limited to) RemoveGrain. The border pixels are copied from the `clip0`.
+* `clip0`: Input clip to be repaired; usually the processed clip. Must be RGB, YUV or GRAY. 8-16-bit integer or 32-bit float sample type.
+* `clip1`: Input clip; known as the reference clip and it's usually the original unprocessed clip. The width, height, format and number of frames must match the `clip0`.
+* `mode`: These modes are similar to the RemoveGrain modes but include the center pixel of the repaired clip for min/max calculation. `c`: the center pixel of the original, `3x3`: the center and its 8 neighbours in the original. Supported modes:
+  * `-1, 0`: The plane is copied without changes.
+  * `1`: Clipped to the range of the `3x3`. `RemoveGrain(input, mode=n)` = `Repair(input, input, n+1)` for n = 0..3.
+  * `2...4`: Clipped to the range of the second (third, fourth) lowest and highest of the `3x3`.
+  * `5...9`: As RemoveGrain 5-9 with the center included in each line pair.
+  * `10`: Replaced by the pixel of the `3x3` nearest to it.
+  * `11`: Same as 1.
+  * `12..14`: As RemoveGrain 2, 3, 4 on the 8 neighbours, the range extended to `c`.
+  * `15, 16`: As RemoveGrain 5, 6: the line pair is chosen by `c`, the pixel clipped to that line extended to `c`. Mode 16 restores thin lines, with a good chance even their end points.
+  * `1, 18`: As RemoveGrain 17, 18, the range extended to `c`.
+  * `19`: Clipped to `c` +/- (the smallest difference between c and its neighbours).
+  * `20`: As 19, with the second smallest difference.
+  * `21`: Clipped to `c` +/- (the smallest distance of `c` to the range of a line pair).
+  * `22...24`: As 19, 20, 21 the other way round: the differences are measured from the pixel of the first clip, and `c` is clipped.
   * `25`: Not available. The plane is copied without changes.
-  * `26`: Clips the source pixels using a clipping pair from the RemoveGrain mode 26.
-  * `27`: Clips the source pixels using a clipping pair from the RemoveGrain mode 27.
-  * `28`: Clips the source pixels using a clipping pair from the RemoveGrain mode 28.
-
-For the float sample type, no preliminary preparation of the input data, such as aligning the chroma range with the luma or trimming the range to values ​​acceptable by the standard, is performed.
+  * `26...28`: As RemoveGrain 26, 27, 28, the range extended to `c`.
 
 ## Convolution
 `artyfox.Convolution(clip clip[, int[] matrix=[1, 1, 1, 1, 1, 1, 1, 1, 1], str mode='square', float divisor=sum(matrix), bool saturate=True, int[] planes=[0, 1, 2]])`
@@ -366,10 +348,8 @@ Spatial convolution with additional modes. Unlike standard convolution: there is
   * `kirsch4`: The four-way `kirsch` operator. Processed by a specialized SIMD function. `matrix`, `divisor`, and `saturate` are ignored.
   * `kirsch8`: The eight-way `kirsch` operator. Processed by a specialized SIMD function. `matrix`, `divisor`, and `saturate` are ignored.
 * `divisor`: Divisor for the convolution result. All divisions are performed in `float`, rounding to integers is done using banker's method. By default, it is equal to the sum of the matrix weights or `1.0` if the sum is zero.
-* `saturate`: Saturates the division result to within the acceptable format limits. `True` - saturation of the result (used by default), `False` - saturation of the absolute value of the result. For the float sample type, saturation is not performed, only the absolute value is taken.
+* `saturate`: Saturates the division result to within the acceptable format limits. `True` - saturation of the result (used by default), `False` - saturation of the absolute value of the result.
 * `planes`: List of planes to be convolved. By default, all planes are processed.
-
-For the float sample type, no preliminary preparation of the input data, such as aligning the chroma range with the luma or trimming the range to values ​​acceptable by the standard, is performed.
 
 ## Expand
 `artyfox.Expand(clip clip[, int thr=255, str mode='square', int[] planes=[0, 1, 2]])`
