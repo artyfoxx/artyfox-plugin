@@ -11597,7 +11597,7 @@ static void VS_CC UnsharpMaskCreate(
     }
     
     const char* mode_ptr = vsapi->mapGetData(in, "mode", 0, &err);
-    std::string_view mode(err ? "box" : mode_ptr);
+    std::string_view mode(mode_ptr ? mode_ptr : "box");
     if (mode == "box") {
         if (d->vi->format.bytesPerSample == 1) {
             d->blur_v = unsharp_box_blur_vertical_8;
@@ -28878,7 +28878,7 @@ static void convolution_3x3_16(
 
 static void convolution_3x3_32(
     const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, int src_w, int src_h, ptrdiff_t stride,
-    float div, std::span<int> weights, bool sat, int ctx UNUSED
+    float div, std::span<int> weights, bool sat, int ctx
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -28902,6 +28902,8 @@ static void convolution_3x3_32(
     __m256 weight2_1 = _mm256_set1_ps(weights[7]);
     __m256 weight2_2 = _mm256_set1_ps(weights[8]);
     __m256 v_div = _mm256_set1_ps(div);
+    __m256 v_min = _mm256_set1_ps(ctx ? -0.5F : 0.0F);
+    __m256 v_max = _mm256_set1_ps(ctx ? 0.5F : 1.0F);
     __m256i left_idx = _mm256_setr_epi32(0, 0, 1, 2, 3, 4, 5, 6);
     
     int32_t right_arr[8];
@@ -28926,8 +28928,8 @@ static void convolution_3x3_32(
     acc = _mm256_fmadd_ps(pix2_1, weight2_1, acc);
     acc = _mm256_fmadd_ps(pix2_2, weight2_2, acc);
     acc = _mm256_div_ps(acc, v_div);
-    if (!sat) acc = simd_abs_ps(acc);
-    _mm256_stream_ps(ptrd, acc);
+    if (!sat) acc = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(acc, v_min)), v_min);
+    _mm256_stream_ps(ptrd, simd_clamp_ps(acc, v_min, v_max));
     
     for (x = 8; x < mod8_w; x += 8) {
         pix1_0 = _mm256_loadu_ps(ptrs + x - 1);
@@ -28946,8 +28948,8 @@ static void convolution_3x3_32(
         acc = _mm256_fmadd_ps(pix2_1, weight2_1, acc);
         acc = _mm256_fmadd_ps(pix2_2, weight2_2, acc);
         acc = _mm256_div_ps(acc, v_div);
-        if (!sat) acc = simd_abs_ps(acc);
-        _mm256_stream_ps(ptrd + x, acc);
+        if (!sat) acc = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(acc, v_min)), v_min);
+        _mm256_stream_ps(ptrd + x, simd_clamp_ps(acc, v_min, v_max));
     }
     
     pix1_0 = _mm256_maskload_ps(ptrs + x - 1, tail_mask_0);
@@ -28966,8 +28968,8 @@ static void convolution_3x3_32(
     acc = _mm256_fmadd_ps(pix2_1, weight2_1, acc);
     acc = _mm256_fmadd_ps(pix2_2, weight2_2, acc);
     acc = _mm256_div_ps(acc, v_div);
-    if (!sat) acc = simd_abs_ps(acc);
-    _mm256_stream_ps(ptrd + x, acc);
+    if (!sat) acc = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(acc, v_min)), v_min);
+    _mm256_stream_ps(ptrd + x, simd_clamp_ps(acc, v_min, v_max));
     
     ptrs += stride;
     ptrd += stride;
@@ -28992,8 +28994,8 @@ static void convolution_3x3_32(
         acc = _mm256_fmadd_ps(pix2_1, weight2_1, acc);
         acc = _mm256_fmadd_ps(pix2_2, weight2_2, acc);
         acc = _mm256_div_ps(acc, v_div);
-        if (!sat) acc = simd_abs_ps(acc);
-        _mm256_stream_ps(ptrd, acc);
+        if (!sat) acc = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(acc, v_min)), v_min);
+        _mm256_stream_ps(ptrd, simd_clamp_ps(acc, v_min, v_max));
         
         for (x = 8; x < mod8_w; x += 8) {
             pix0_0 = _mm256_loadu_ps(ptrs - stride + x - 1);
@@ -29015,8 +29017,8 @@ static void convolution_3x3_32(
             acc = _mm256_fmadd_ps(pix2_1, weight2_1, acc);
             acc = _mm256_fmadd_ps(pix2_2, weight2_2, acc);
             acc = _mm256_div_ps(acc, v_div);
-            if (!sat) acc = simd_abs_ps(acc);
-            _mm256_stream_ps(ptrd + x, acc);
+            if (!sat) acc = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(acc, v_min)), v_min);
+            _mm256_stream_ps(ptrd + x, simd_clamp_ps(acc, v_min, v_max));
         }
         
         pix0_0 = _mm256_maskload_ps(ptrs - stride + x - 1, tail_mask_0);
@@ -29038,8 +29040,8 @@ static void convolution_3x3_32(
         acc = _mm256_fmadd_ps(pix2_1, weight2_1, acc);
         acc = _mm256_fmadd_ps(pix2_2, weight2_2, acc);
         acc = _mm256_div_ps(acc, v_div);
-        if (!sat) acc = simd_abs_ps(acc);
-        _mm256_stream_ps(ptrd + x, acc);
+        if (!sat) acc = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(acc, v_min)), v_min);
+        _mm256_stream_ps(ptrd + x, simd_clamp_ps(acc, v_min, v_max));
         
         ptrs += stride;
         ptrd += stride;
@@ -29061,8 +29063,8 @@ static void convolution_3x3_32(
     acc = _mm256_fmadd_ps(pix1_1, weight2_1, acc);
     acc = _mm256_fmadd_ps(pix1_2, weight2_2, acc);
     acc = _mm256_div_ps(acc, v_div);
-    if (!sat) acc = simd_abs_ps(acc);
-    _mm256_stream_ps(ptrd, acc);
+    if (!sat) acc = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(acc, v_min)), v_min);
+    _mm256_stream_ps(ptrd, simd_clamp_ps(acc, v_min, v_max));
     
     for (x = 8; x < mod8_w; x += 8) {
         pix0_0 = _mm256_loadu_ps(ptrs - stride + x - 1);
@@ -29081,8 +29083,8 @@ static void convolution_3x3_32(
         acc = _mm256_fmadd_ps(pix1_1, weight2_1, acc);
         acc = _mm256_fmadd_ps(pix1_2, weight2_2, acc);
         acc = _mm256_div_ps(acc, v_div);
-        if (!sat) acc = simd_abs_ps(acc);
-        _mm256_stream_ps(ptrd + x, acc);
+        if (!sat) acc = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(acc, v_min)), v_min);
+        _mm256_stream_ps(ptrd + x, simd_clamp_ps(acc, v_min, v_max));
     }
     
     pix0_0 = _mm256_maskload_ps(ptrs - stride + x - 1, tail_mask_0);
@@ -29101,8 +29103,8 @@ static void convolution_3x3_32(
     acc = _mm256_fmadd_ps(pix1_1, weight2_1, acc);
     acc = _mm256_fmadd_ps(pix1_2, weight2_2, acc);
     acc = _mm256_div_ps(acc, v_div);
-    if (!sat) acc = simd_abs_ps(acc);
-    _mm256_stream_ps(ptrd + x, acc);
+    if (!sat) acc = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(acc, v_min)), v_min);
+    _mm256_stream_ps(ptrd + x, simd_clamp_ps(acc, v_min, v_max));
     _mm_sfence();
 }
 
@@ -29127,7 +29129,7 @@ static void convolution_square_8(
                     acc += (int)ptrs[row * stride + col] * weights[i * side + j];
                 }
             }
-            acc = std::lrintf((float)acc / div);
+            acc = std::lrint((float)acc / div);
             if (!sat) acc = std::abs(acc);
             ptrd[x] = std::clamp(acc, 0, 255);
         }
@@ -29157,7 +29159,7 @@ static void convolution_square_16(
                     acc += (int)ptrs[row * stride + col] * weights[i * side + j];
                 }
             }
-            acc = std::lrintf((float)acc / div);
+            acc = std::lrint((float)acc / div);
             if (!sat) acc = std::abs(acc);
             ptrd[x] = std::clamp(acc, 0, s_max);
         }
@@ -29167,7 +29169,7 @@ static void convolution_square_16(
 
 static void convolution_square_32(
     const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, int src_w, int src_h, ptrdiff_t stride,
-    float div, std::span<int> weights, bool sat, int ctx UNUSED
+    float div, std::span<int> weights, bool sat, int ctx
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
@@ -29175,6 +29177,8 @@ static void convolution_square_32(
     int radius = side / 2;
     int border_w = src_w - 1;
     int border_h = src_h - 1;
+    float s_min = ctx ? -0.5F : 0.0F;
+    float s_max = ctx ? 0.5F : 1.0F;
     
     for (int y = 0; y < src_h; y++) {
         for (int x = 0; x < src_w; x++) {
@@ -29183,12 +29187,12 @@ static void convolution_square_32(
                 int row = std::clamp(y + i - radius, 0, border_h);
                 for (int j = 0; j < side; j++) {
                     int col = std::clamp(x + j - radius, 0, border_w);
-                    acc += ptrs[row * stride + col] * (float)weights[i * side + j];
+                    acc = std::fma(ptrs[row * stride + col], (float)weights[i * side + j], acc);
                 }
             }
             acc /= div;
-            if (!sat) acc = std::abs(acc);
-            ptrd[x] = acc;
+            if (!sat) acc = std::abs(acc - s_min) + s_min;
+            ptrd[x] = std::clamp(acc, s_min, s_max);
         }
         ptrd += stride;
     }
@@ -29200,8 +29204,8 @@ static void convolution_vertical_8(
 ) noexcept {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
-    int size = weights.size();
-    int radius = size / 2;
+    int side = weights.size();
+    int radius = side / 2;
     int border_h = src_h - 1;
     
     __m256i zero = _mm256_setzero_si256();
@@ -29215,7 +29219,7 @@ static void convolution_vertical_8(
             acc1 = _mm256_setzero_si256();
             acc2 = _mm256_setzero_si256();
             acc3 = _mm256_setzero_si256();
-            for (int i = 0; i < size; i++) {
+            for (int i = 0; i < side; i++) {
                 int row = std::clamp(y + i - radius, 0, border_h);
                 pix = _mm256_load_si256((const __m256i*)(ptrs + row * stride + x));
                 temp0 = _mm256_unpacklo_epi8(pix, zero);
@@ -29249,8 +29253,8 @@ static void convolution_vertical_16(
 ) noexcept {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
-    int size = weights.size();
-    int radius = size / 2;
+    int side = weights.size();
+    int radius = side / 2;
     int border_h = src_h - 1;
     
     __m256i zero = _mm256_setzero_si256();
@@ -29263,7 +29267,7 @@ static void convolution_vertical_16(
         for (int x = 0; x < src_w; x += 16) {
             acc0 = _mm256_setzero_si256();
             acc1 = _mm256_setzero_si256();
-            for (int i = 0; i < size; i++) {
+            for (int i = 0; i < side; i++) {
                 int row = std::clamp(y + i - radius, 0, border_h);
                 pix = _mm256_load_si256((const __m256i*)(ptrs + row * stride + x));
                 v_weights = _mm256_set1_epi32(weights[i]);
@@ -29285,12 +29289,12 @@ static void convolution_vertical_16(
 
 static void convolution_vertical_32(
     const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, int src_w, int src_h, ptrdiff_t stride,
-    float div, std::span<int> weights, bool sat, int ctx UNUSED
+    float div, std::span<int> weights, bool sat, int ctx
 ) noexcept {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
-    int size = weights.size();
-    int radius = size / 2;
+    int side = weights.size();
+    int radius = side / 2;
     int border_h = src_h - 1;
     int tail = src_w % 8;
     int mod8_w = src_w - tail;
@@ -29300,6 +29304,8 @@ static void convolution_vertical_32(
     __m256i tail_mask = _mm256_loadu_si256((const __m256i*)mask_arr);
     
     __m256 v_div = _mm256_set1_ps(div);
+    __m256 v_min = _mm256_set1_ps(ctx ? -0.5F : 0.0F);
+    __m256 v_max = _mm256_set1_ps(ctx ? 0.5F : 1.0F);
     
     __m256 pix, acc;
     
@@ -29307,25 +29313,25 @@ static void convolution_vertical_32(
         int x = 0;
         for (; x < mod8_w; x += 8) {
             acc = _mm256_setzero_ps();
-            for (int i = 0; i < size; i++) {
+            for (int i = 0; i < side; i++) {
                 int row = std::clamp(y + i - radius, 0, border_h);
                 pix = _mm256_load_ps(ptrs + row * stride + x);
                 acc = _mm256_fmadd_ps(pix, _mm256_set1_ps(weights[i]), acc);
             }
             acc = _mm256_div_ps(acc, v_div);
-            if (!sat) acc = simd_abs_ps(acc);
-            _mm256_stream_ps(ptrd + x, acc);
+            if (!sat) acc = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(acc, v_min)), v_min);
+            _mm256_stream_ps(ptrd + x, simd_clamp_ps(acc, v_min, v_max));
         }
         if (tail) {
             acc = _mm256_setzero_ps();
-            for (int i = 0; i < size; i++) {
+            for (int i = 0; i < side; i++) {
                 int row = std::clamp(y + i - radius, 0, border_h);
                 pix = _mm256_maskload_ps(ptrs + row * stride + x, tail_mask);
                 acc = _mm256_fmadd_ps(pix, _mm256_set1_ps(weights[i]), acc);
             }
             acc = _mm256_div_ps(acc, v_div);
-            if (!sat) acc = simd_abs_ps(acc);
-            _mm256_stream_ps(ptrd + x, acc);
+            if (!sat) acc = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(acc, v_min)), v_min);
+            _mm256_stream_ps(ptrd + x, simd_clamp_ps(acc, v_min, v_max));
         }
         ptrd += stride;
     }
@@ -29338,8 +29344,8 @@ static void convolution_horizontal_8(
 ) {
     const uint8_t* ptrs = (const uint8_t*)srcp;
     uint8_t* ptrd = (uint8_t*)dstp;
-    int size = weights.size();
-    int radius = size / 2;
+    int side = weights.size();
+    int radius = side / 2;
     int border_w = src_w - 1;
     int tail = src_h % 8;
     int mod8_h = src_h - tail;
@@ -29359,7 +29365,7 @@ static void convolution_horizontal_8(
         transpose_block_into_buf_epi8(ptrs, buf0, stride, src_w);
         for (int x = 0; x < src_w; x++) {
             acc = _mm256_setzero_si256();
-            for (int i = 0; i < size; i++) {
+            for (int i = 0; i < side; i++) {
                 int col = std::clamp(x + i - radius, 0, border_w);
                 pix = _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)(buf0 + col * 8)));
                 acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(pix, _mm256_set1_epi32(weights[i])));
@@ -29376,7 +29382,7 @@ static void convolution_horizontal_8(
         transpose_block_into_buf_with_tail_epi8(ptrs, buf0, stride, src_w, tail);
         for (int x = 0; x < src_w; x++) {
             acc = _mm256_setzero_si256();
-            for (int i = 0; i < size; i++) {
+            for (int i = 0; i < side; i++) {
                 int col = std::clamp(x + i - radius, 0, border_w);
                 pix = _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)(buf0 + col * 8)));
                 acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(pix, _mm256_set1_epi32(weights[i])));
@@ -29398,8 +29404,8 @@ static void convolution_horizontal_16(
 ) {
     const uint16_t* ptrs = (const uint16_t*)srcp;
     uint16_t* ptrd = (uint16_t*)dstp;
-    int size = weights.size();
-    int radius = size / 2;
+    int side = weights.size();
+    int radius = side / 2;
     int border_w = src_w - 1;
     int tail = src_h % 8;
     int mod8_h = src_h - tail;
@@ -29420,7 +29426,7 @@ static void convolution_horizontal_16(
         transpose_block_into_buf_epi16(ptrs, buf0, stride, src_w);
         for (int x = 0; x < src_w; x++) {
             acc = _mm256_setzero_si256();
-            for (int i = 0; i < size; i++) {
+            for (int i = 0; i < side; i++) {
                 int col = std::clamp(x + i - radius, 0, border_w);
                 pix = _mm256_cvtepu16_epi32(_mm_load_si128((const __m128i*)(buf0 + col * 8)));
                 acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(pix, _mm256_set1_epi32(weights[i])));
@@ -29437,7 +29443,7 @@ static void convolution_horizontal_16(
         transpose_block_into_buf_with_tail_epi16(ptrs, buf0, stride, src_w, tail);
         for (int x = 0; x < src_w; x++) {
             acc = _mm256_setzero_si256();
-            for (int i = 0; i < size; i++) {
+            for (int i = 0; i < side; i++) {
                 int col = std::clamp(x + i - radius, 0, border_w);
                 pix = _mm256_cvtepu16_epi32(_mm_load_si128((const __m128i*)(buf0 + col * 8)));
                 acc = _mm256_add_epi32(acc, _mm256_mullo_epi32(pix, _mm256_set1_epi32(weights[i])));
@@ -29455,12 +29461,12 @@ static void convolution_horizontal_16(
 
 static void convolution_horizontal_32(
     const void* VS_RESTRICT srcp, void* VS_RESTRICT dstp, int src_w, int src_h, ptrdiff_t stride,
-    float div, std::span<int> weights, bool sat, int ctx UNUSED
+    float div, std::span<int> weights, bool sat, int ctx
 ) {
     const float* ptrs = (const float*)srcp;
     float* ptrd = (float*)dstp;
-    int size = weights.size();
-    int radius = size / 2;
+    int side = weights.size();
+    int radius = side / 2;
     int border_w = src_w - 1;
     int tail = src_h % 8;
     int mod8_h = src_h - tail;
@@ -29473,6 +29479,8 @@ static void convolution_horizontal_32(
     }
     
     __m256 v_div = _mm256_set1_ps(div);
+    __m256 v_min = _mm256_set1_ps(ctx ? -0.5F : 0.0F);
+    __m256 v_max = _mm256_set1_ps(ctx ? 0.5F : 1.0F);
     
     __m256 pix, acc;
     
@@ -29480,14 +29488,14 @@ static void convolution_horizontal_32(
         transpose_square_into_buf_ps(ptrs, buf0, stride, src_w);
         for (int x = 0; x < src_w; x++) {
             acc = _mm256_setzero_ps();
-            for (int i = 0; i < size; i++) {
+            for (int i = 0; i < side; i++) {
                 int col = std::clamp(x + i - radius, 0, border_w);
                 pix = _mm256_load_ps(buf0 + col * 8);
                 acc = _mm256_fmadd_ps(pix, _mm256_set1_ps(weights[i]), acc);
             }
             acc = _mm256_div_ps(acc, v_div);
-            if (!sat) acc = simd_abs_ps(acc);
-            _mm256_store_ps(buf1 + x * 8, acc);
+            if (!sat) acc = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(acc, v_min)), v_min);
+            _mm256_store_ps(buf1 + x * 8, simd_clamp_ps(acc, v_min, v_max));
         }
         transpose_square_from_buf_ps(buf1, ptrd, stride, src_w);
         ptrs += stride * 8;
@@ -29497,14 +29505,14 @@ static void convolution_horizontal_32(
         transpose_square_into_buf_with_tail_ps(ptrs, buf0, stride, src_w, tail);
         for (int x = 0; x < src_w; x++) {
             acc = _mm256_setzero_ps();
-            for (int i = 0; i < size; i++) {
+            for (int i = 0; i < side; i++) {
                 int col = std::clamp(x + i - radius, 0, border_w);
                 pix = _mm256_load_ps(buf0 + col * 8);
                 acc = _mm256_fmadd_ps(pix, _mm256_set1_ps(weights[i]), acc);
             }
             acc = _mm256_div_ps(acc, v_div);
-            if (!sat) acc = simd_abs_ps(acc);
-            _mm256_store_ps(buf1 + x * 8, acc);
+            if (!sat) acc = _mm256_add_ps(simd_abs_ps(_mm256_sub_ps(acc, v_min)), v_min);
+            _mm256_store_ps(buf1 + x * 8, simd_clamp_ps(acc, v_min, v_max));
         }
         transpose_square_from_buf_with_tail_ps(buf1, ptrd, stride, src_w, tail);
     }
@@ -34518,7 +34526,8 @@ static const VSFrame* VS_CC ConvolutionGetFrame(
                     void* dstp = (void*)vsapi->getWritePtr(dst, plane);
                     int src_w = vsapi->getFrameWidth(src, plane);
                     int src_h = vsapi->getFrameHeight(src, plane);
-                    d->convolution(srcp, dstp, src_w, src_h, src_stride, d->div, d->weights, d->sat, fi->bitsPerSample);
+                    int ctx = (fi->sampleType == stInteger) ? fi->bitsPerSample : ((fi->colorFamily == cfYUV) ? plane : 0);
+                    d->convolution(srcp, dstp, src_w, src_h, src_stride, d->div, d->weights, d->sat, ctx);
                 }
             }
         } catch (const std::exception& e) {
@@ -35967,7 +35976,7 @@ static void VS_CC ExpandCreate(
         }
         
         const char* mode_ptr = vsapi->mapGetData(in, "mode", 0, &err);
-        std::string_view mode(err ? "square" : mode_ptr);
+        std::string_view mode(mode_ptr ? mode_ptr : "square");
         if (mode == "square") {
             if (d->vi->format.bytesPerSample == 1) {
                 d->xxpand = expand_square_8;
@@ -37224,7 +37233,7 @@ static void VS_CC InpandCreate(
         }
         
         const char* mode_ptr = vsapi->mapGetData(in, "mode", 0, &err);
-        std::string_view mode(err ? "square" : mode_ptr);
+        std::string_view mode(mode_ptr ? mode_ptr : "square");
         if (mode == "square") {
             if (d->vi->format.bytesPerSample == 1) {
                 d->xxpand = inpand_square_8;
@@ -39715,7 +39724,7 @@ static void VS_CC BinarizeCreate(
     }
     
     const char* mode_ptr = vsapi->mapGetData(in, "mode", 0, &err);
-    std::string_view mode(err ? "lower" : mode_ptr);
+    std::string_view mode(mode_ptr ? mode_ptr : "lower");
     if (mode == "lower" || mode == "255 0") {
         if (d->vi->format.bytesPerSample == 1) {
             d->lo = 0;
