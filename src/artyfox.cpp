@@ -1080,19 +1080,23 @@ struct kernel_bilinear {
 
 // Based on: https://entropymine.com/imageworsener/bicubic/
 struct kernel_bicubic {
-    double b, c;
+    double p0, p2, p3, q0, q1, q2, q3;
+    explicit kernel_bicubic(double b, double c) {
+        p0 = (6.0 - 2.0 * b) / 6.0;
+        p2 = (-18.0 + 12.0 * b + 6.0 * c) / 6.0;
+        p3 = (12.0 - 9.0 * b - 6.0 * c) / 6.0;
+        q0 = (8.0 * b + 24.0 * c) / 6.0;
+        q1 = (-12.0 * b - 48.0 * c) / 6.0;
+        q2 = (6.0 * b + 30.0 * c) / 6.0;
+        q3 = (-b - 6.0 * c) / 6.0;
+    }
     double operator()(double x) const noexcept {
         x = std::abs(x);
         if (x < 1.0) {
-            double u = (12.0 - 9.0 * b - 6.0 * c) * x;
-            u = (u + (-18.0 + 12.0 * b + 6.0 * c)) * (x * x);
-            return (u + (6.0 - 2.0 * b)) / 6.0;
+            return ((p3 * x + p2) * x) * x + p0;
         }
         if (x < 2.0) {
-            double u = (-b - 6.0 * c) * x;
-            u = (u + (6.0 * b + 30.0 * c)) * x;
-            u = (u + (-12.0 * b - 48.0 * c)) * x;
-            return (u + (8.0 * b + 24.0 * c)) / 6.0;
+            return ((q3 * x + q2) * x + q1) * x + q0;
         }
         return 0.0;
     }
@@ -1380,7 +1384,7 @@ struct kernel_sinc {
 };
 
 using kernel_t = std::variant<
-    kernel_area, kernel_magic, kernel_magic_2013, kernel_magic_2021, kernel_bilinear, kernel_bicubic, kernel_lanczos,
+    kernel_bilinear, kernel_area, kernel_magic, kernel_magic_2013, kernel_magic_2021, kernel_bicubic, kernel_lanczos,
     kernel_spline, kernel_spline16, kernel_spline36, kernel_spline64, kernel_spline100, kernel_spline144, kernel_point,
     kernel_blackman, kernel_nuttall, kernel_kaiser, kernel_gauss, kernel_sinc
 >;
@@ -1440,8 +1444,8 @@ static csr_t csr_weights_zero(const kernel_t& kernel, int src_n, int dst_n, doub
     int border = src_n - 1;
     double radius = kernel_radius(kernel) / scale;
     int step = (int)std::ceil(radius * 2.0) + 2;
-    auto weights = std::make_unique<double[]>(step * dst_n);
-    auto col_idx = std::make_unique_for_overwrite<int[]>(step * dst_n);
+    auto weights = std::make_unique<double[]>(dst_n * step);
+    auto col_idx = std::make_unique_for_overwrite<int[]>(dst_n * step);
     auto row_ptr = std::make_unique_for_overwrite<int[]>(dst_n + 1);
     row_ptr[0] = 0;
     int nnz = 0;
@@ -1480,8 +1484,8 @@ static csr_t csr_weights_inf(const kernel_t& kernel, int src_n, int dst_n, doubl
     int border = src_n - 1;
     double radius = kernel_radius(kernel) / scale;
     int step = (int)std::ceil(radius * 2.0) + 2;
-    auto weights = std::make_unique<double[]>(step * dst_n);
-    auto col_idx = std::make_unique_for_overwrite<int[]>(step * dst_n);
+    auto weights = std::make_unique<double[]>(dst_n * step);
+    auto col_idx = std::make_unique_for_overwrite<int[]>(dst_n * step);
     auto row_ptr = std::make_unique_for_overwrite<int[]>(dst_n + 1);
     row_ptr[0] = 0;
     int nnz = 0;
@@ -1519,8 +1523,8 @@ static csr_t csr_weights_mirror(const kernel_t& kernel, int src_n, int dst_n, do
     int border = src_n - 1;
     double radius = kernel_radius(kernel) / scale;
     int step = (int)std::ceil(radius * 2.0) + 2;
-    auto weights = std::make_unique<double[]>(step * dst_n);
-    auto col_idx = std::make_unique_for_overwrite<int[]>(step * dst_n);
+    auto weights = std::make_unique<double[]>(dst_n * step);
+    auto col_idx = std::make_unique_for_overwrite<int[]>(dst_n * step);
     auto row_ptr = std::make_unique_for_overwrite<int[]>(dst_n + 1);
     row_ptr[0] = 0;
     int nnz = 0;
@@ -2675,17 +2679,6 @@ static const VSFrame* VS_CC ResizeGetFrame(
                 }
             }
             
-            int range = vsapi->mapGetIntSaturated(props, "_Range", 0, &err);
-            if (err && fi->sampleType == stInteger && transfer_lo) {
-                throw std::runtime_error("the \"_Range\" frame property is missing");
-            }
-            if (range & -2) {
-                throw std::runtime_error("the \"_Range\" frame property has an unsupported value");
-            }
-            if (fi->sampleType == stInteger && !transfer_lo) {
-                range = VSC_RANGE_FULL;
-            }
-            
             if (transfer_lo && !transfer_hi) {
                 int gamma = vsapi->mapGetIntSaturated(props, "_Transfer", 0, &err);
                 if (err) {
@@ -2729,6 +2722,17 @@ static const VSFrame* VS_CC ResizeGetFrame(
                 default:
                     throw std::runtime_error("the \"_Transfer\" frame property has an unsupported value, set \"gamma\" explicitly");
                 }
+            }
+            
+            int range = vsapi->mapGetIntSaturated(props, "_Range", 0, &err);
+            if (err && fi->sampleType == stInteger && transfer_lo) {
+                throw std::runtime_error("the \"_Range\" frame property is missing");
+            }
+            if (range & -2) {
+                throw std::runtime_error("the \"_Range\" frame property has an unsupported value");
+            }
+            if (fi->sampleType == stInteger && !transfer_lo) {
+                range = VSC_RANGE_FULL;
             }
             
             if (d->process_w && d->process_h) {
@@ -2912,7 +2916,7 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
         }
         
         const char* confine_ptr = vsapi->mapGetData(in, "confine", 0, &err);
-        std::string_view confine(err ? "inf" : confine_ptr);
+        std::string_view confine(confine_ptr ? confine_ptr : "inf");
         csr_weights_func csr_weights;
         if (confine == "inf") {
             csr_weights = csr_weights_inf;
@@ -2925,15 +2929,13 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
         }
         
         const char* kernel_ptr = vsapi->mapGetData(in, "kernel", 0, &err);
-        std::string_view kernel(err ? "bilinear" : kernel_ptr);
+        std::string_view kernel(kernel_ptr ? kernel_ptr : "bilinear");
         kernel_t kernel_w, kernel_h;
         if (kernel == "bilinear") {
             kernel_w = kernel_h = kernel_bilinear{};
         } else if (kernel == "area") {
-            double scale_w = (d->dst_width < real_w) ? (d->dst_width / real_w) : (real_w / d->dst_width);
-            double scale_h = (d->dst_height < real_h) ? (d->dst_height / real_h) : (real_h / d->dst_height);
-            kernel_w = kernel_area{scale_w};
-            kernel_h = kernel_area{scale_h};
+            kernel_w = kernel_area{ std::min(d->dst_width / real_w, real_w / d->dst_width) };
+            kernel_h = kernel_area{ std::min(d->dst_height / real_h, real_h / d->dst_height) };
         } else if (kernel == "magic") {
             kernel_w = kernel_h = kernel_magic{};
         } else if (kernel == "magic13") {
@@ -2967,7 +2969,7 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
             if (taps < 1.0 || taps > 128.0) {
                 throw std::runtime_error("taps must be between 1 and 128");
             }
-            if (std::fmod(taps, 1.0) != 0.0) {
+            if (std::trunc(taps) != taps) {
                 throw std::runtime_error("taps must be integer");
             }
             kernel_w = kernel_h = kernel_spline{taps};
@@ -2982,10 +2984,8 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
         } else if (kernel == "spline144") {
             kernel_w = kernel_h = kernel_spline144{};
         } else if (kernel == "point") {
-            double taps_w = 0.5 * std::min(d->dst_width / real_w, 1.0);
-            double taps_h = 0.5 * std::min(d->dst_height / real_h, 1.0);
-            kernel_w = kernel_point{taps_w};
-            kernel_h = kernel_point{taps_h};
+            kernel_w = kernel_point{ 0.5 * std::min(d->dst_width / real_w, 1.0) };
+            kernel_h = kernel_point{ 0.5 * std::min(d->dst_height / real_h, 1.0) };
         } else if (kernel == "blackman") {
             double taps = vsapi->mapGetFloat(in, "taps", 0, &err);
             if (err) {
@@ -3039,10 +3039,10 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
         } else if (kernel == "box") {
             double taps = vsapi->mapGetFloat(in, "taps", 0, &err);
             if (err) {
-                taps = 3.0;
+                taps = 0.5;
             }
-            if (taps < 1.0 || taps > 128.0) {
-                throw std::runtime_error("taps must be between 1 and 128");
+            if (taps < 0.5 || taps > 128.0) {
+                throw std::runtime_error("taps must be between 0.5 and 128");
             }
             kernel_w = kernel_h = kernel_point{taps};
         } else if (kernel == "sinc") {
@@ -3604,16 +3604,17 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
             throw std::runtime_error("the number of \"reg\" cannot be equal to 3");
         }
         
-        double reg[4] = {1e-8, 1e-8, 1e-8, 1e-8};
+        double reg[4];
         for (int i = 0; i < 4; i++) {
-            reg[i] = (i < m) ? vsapi->mapGetFloat(in, "reg", i, nullptr) : reg[std::max(i - 2, 0)];
+            double temp = i ? reg[std::max(i - 2, 0)] : 1e-8;
+            reg[i] = (i < m) ? vsapi->mapGetFloat(in, "reg", i, nullptr) : temp;
             if (reg[i] < std::numeric_limits<double>::epsilon() || reg[i] >= 1.0) {
-                throw std::runtime_error("\"reg\" must be between 2.22e-16 (double epsilon) and 1");
+                throw std::runtime_error("\"reg\" must be between 2.22e-16 (sys.float_info.epsilon) and 1");
             }
         }
         
         const char* confine_ptr = vsapi->mapGetData(in, "confine", 0, &err);
-        std::string_view confine(err ? "inf" : confine_ptr);
+        std::string_view confine(confine_ptr ? confine_ptr : "inf");
         csr_weights_func csr_weights;
         if (confine == "inf") {
             csr_weights = csr_weights_inf;
@@ -3626,15 +3627,13 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
         }
         
         const char* kernel_ptr = vsapi->mapGetData(in, "kernel", 0, &err);
-        std::string_view kernel(err ? "bilinear" : kernel_ptr);
+        std::string_view kernel(kernel_ptr ? kernel_ptr : "bilinear");
         kernel_t kernel_w, kernel_h;
         if (kernel == "bilinear") {
             kernel_w = kernel_h = kernel_bilinear{};
         } else if (kernel == "area") {
-            double scale_w = real_w / d->vi->width;
-            double scale_h = real_h / d->vi->height;
-            kernel_w = kernel_area{scale_w};
-            kernel_h = kernel_area{scale_h};
+            kernel_w = kernel_area{ real_w / d->vi->width };
+            kernel_h = kernel_area{ real_h / d->vi->height };
         } else if (kernel == "magic") {
             kernel_w = kernel_h = kernel_magic{};
         } else if (kernel == "magic13") {
@@ -3668,7 +3667,7 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
             if (taps < 1.0 || taps > 128.0) {
                 throw std::runtime_error("taps must be between 1 and 128");
             }
-            if (std::fmod(taps, 1.0) != 0.0) {
+            if (std::trunc(taps) != taps) {
                 throw std::runtime_error("taps must be integer");
             }
             kernel_w = kernel_h = kernel_spline{taps};
@@ -3737,10 +3736,10 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
         } else if (kernel == "box") {
             double taps = vsapi->mapGetFloat(in, "taps", 0, &err);
             if (err) {
-                taps = 3.0;
+                taps = 0.5;
             }
-            if (taps < 1.0 || taps > 128.0) {
-                throw std::runtime_error("taps must be between 1 and 128");
+            if (taps < 0.5 || taps > 128.0) {
+                throw std::runtime_error("taps must be between 0.5 and 128");
             }
             kernel_w = kernel_h = kernel_point{taps};
         } else if (kernel == "sinc") {
