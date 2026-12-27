@@ -336,7 +336,7 @@ Spatial convolution with additional modes. Unlike standard convolution: there is
 * `mode`: Convolution operating mode. Can take the following values:
   * `square`: The matrix is ​​interpreted as square. A 3x3 matrix is processed by a specialized SIMD function, while matrices of larger dimensions are processed by a universal scalar function, used by default.
   * `vertical`: The matrix is ​​interpreted as vertical. Processed by a universal SIMD function.
-  * `horizontal`: Матрица интерпретируется как горизонтальная. Processed by a universal SIMD function.
+  * `horizontal`: The matrix is ​​interpreted as horizontal. Processed by a universal SIMD function.
   * `both`: The matrix is ​​interpreted first as vertical, then as horizontal.
   * `sobel`: The `sobel` operator from `mt_edge`. Just a preset for `square`. `matrix`, `divisor`, and `saturate` are ignored.
   * `roberts`: The `roberts` operator from `mt_edge`. Just a preset for `square`. `matrix`, `divisor`, and `saturate` are ignored.
