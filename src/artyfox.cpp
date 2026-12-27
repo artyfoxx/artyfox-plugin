@@ -928,6 +928,61 @@ static inline double sinc(double x) noexcept {
     return std::sin(x) / x;
 }
 
+// Based on: https://www.advanpix.com/2015/11/11/rational-approximations-for-the-modified-bessel-function-of-the-first-kind-i0-computations-double-precision/
+// Works correctly for x < 500.
+// For x >= 500 it is necessary to split exp(x), but since in this case x <= 32, this branch is not implemented.
+static inline double bessel_i0(double x) noexcept {
+    // 2.38eps
+    if (x < 7.75) {
+        x /= 2.0;
+        x *= x;
+        double u = 1.1497640034400735733456400e-29;
+        u = u * x + 2.0732014503197852176921968e-27;
+        u = u * x + 5.9203280572170548134753422e-25;
+        u = u * x + 1.3141332422663039834197910e-22;
+        u = u * x + 2.5791926805873898803749321e-20;
+        u = u * x + 4.3583591008893599099577755e-18;
+        u = u * x + 6.2760839879536225394314453e-16;
+        u = u * x + 7.5940582595094190098755663e-14;
+        u = u * x + 7.5940584360755226536109511e-12;
+        u = u * x + 6.1511873265092916275099070e-10;
+        u = u * x + 3.9367598891475388547279760e-08;
+        u = u * x + 1.9290123456788994104574754e-06;
+        u = u * x + 6.9444444444444568581891535e-05;
+        u = u * x + 1.7361111111111110294015271e-03;
+        u = u * x + 2.7777777777777777805664954e-02;
+        u = u * x + 2.4999999999999999999629693e-01;
+        u = u * x + 1.0000000000000000000000801e+00;
+        return u * x + 1.0;
+    }
+    // 0.72eps
+    double x_rcp = 1.0 / x;
+    double u = 1.6069467093441596329340754e+16;
+    u = u * x_rcp + -2.1363029690365351606041265e+16;
+    u = u * x_rcp + 1.3012646806421079076251950e+16;
+    u = u * x_rcp + -4.8049082153027457378879746e+15;
+    u = u * x_rcp + 1.1989242681178569338129044e+15;
+    u = u * x_rcp + -2.1323049786724612220362154e+14;
+    u = u * x_rcp + 2.7752144774934763122129261e+13;
+    u = u * x_rcp + -2.6632742974569782078420204e+12;
+    u = u * x_rcp + 1.8592340458074104721496236e+11;
+    u = u * x_rcp + -8.9270060370015930749184222e+09;
+    u = u * x_rcp + 2.3518420447411254516178388e+08;
+    u = u * x_rcp + 2.6092888649549172879282592e+06;
+    u = u * x_rcp + -5.9355022509673600842060002e+05;
+    u = u * x_rcp + 3.1275740782277570164423916e+04;
+    u = u * x_rcp + -1.0026890180180668595066918e+03;
+    u = u * x_rcp + 2.2725199603010833194037016e+01;
+    u = u * x_rcp + -1.0699095472110916094973951e-01;
+    u = u * x_rcp + 9.4085204199017869159183831e-02;
+    u = u * x_rcp + 4.4718622769244715693031735e-02;
+    u = u * x_rcp + 2.9219501690198775910219311e-02;
+    u = u * x_rcp + 2.8050628884163787533196746e-02;
+    u = u * x_rcp + 4.9867785050353992900698488e-02;
+    u = u * x_rcp + 3.9894228040143265335649948e-01;
+    return std::exp(x) * u / std::sqrt(x);
+}
+
 // Based on: https://entropymine.com/imageworsener/pixelmixing/
 struct kernel_area {
     double scale;
@@ -1287,7 +1342,7 @@ struct kernel_kaiser {
         x = std::abs(x);
         if (x < taps) {
             double nx = x / taps;
-            return sinc(x) * std::cyl_bessel_i(0.0, beta * std::sqrt(1.0 - nx * nx)) / i0_beta;
+            return sinc(x) * bessel_i0(beta * std::sqrt(1.0 - nx * nx)) / i0_beta;
         }
         return 0.0;
     }
@@ -2964,7 +3019,7 @@ static void VS_CC ResizeCreate(const VSMap* in, VSMap* out, void* userData UNUSE
             if (beta <= 0.0 || beta > 32.0) {
                 throw std::runtime_error("beta must be between 0 and 32");
             }
-            kernel_w = kernel_h = kernel_kaiser{taps, beta, std::cyl_bessel_i(0.0, beta)};
+            kernel_w = kernel_h = kernel_kaiser{taps, beta, bessel_i0(beta)};
         } else if (kernel == "gauss") {
             double p = vsapi->mapGetFloat(in, "b", 0, &err);
             if (err) {
@@ -3662,7 +3717,7 @@ static void VS_CC DescaleCreate(const VSMap* in, VSMap* out, void* userData UNUS
             if (beta <= 0.0 || beta > 32.0) {
                 throw std::runtime_error("beta must be between 0 and 32");
             }
-            kernel_w = kernel_h = kernel_kaiser{taps, beta, std::cyl_bessel_i(0.0, beta)};
+            kernel_w = kernel_h = kernel_kaiser{taps, beta, bessel_i0(beta)};
         } else if (kernel == "gauss") {
             double p = vsapi->mapGetFloat(in, "b", 0, &err);
             if (err) {
@@ -5211,6 +5266,217 @@ static frame_stats mean_geometric_32(
     return frame_stats(g_mean, simd_hmin_ps(accl), simd_hmax_ps(acch));
 }
 
+// Complete elliptic integral of the first kind
+// Based on: "Fast computation of complete elliptic integrals and Jacobian elliptic functions" by Toshio Fukushima, 2009
+// 1.7976931348623157e+308 is used instead of inf and nan.
+static double ellipk(double m) noexcept {
+    if (m < 0.0) {
+        return ellipk(m / (m - 1.0)) / std::sqrt(1.0 - m);
+    }
+    if (m == 0.0) {
+        return std::numbers::pi / 2.0;
+    }
+    if (m < 0.1) {
+        m -= 0.05;
+        double u = 0.081541118718303215;
+        u = u * m + 0.085842591595413900;
+        u = u * m + 0.091439629201749751;
+        u = u * m + 0.098853409871592910;
+        u = u * m + 0.108938811574293531;
+        u = u * m + 0.123200993312427711;
+        u = u * m + 0.144556057087555150;
+        u = u * m + 0.179481482914906162;
+        u = u * m + 0.245791514264103415;
+        u = u * m + 0.416000743991786912;
+        return u * m + 1.591003453790792180;
+    }
+    if (m < 0.2) {
+        m -= 0.15;
+        double u = 0.266363809892617521;
+        u = u * m + 0.248557682972264071;
+        u = u * m + 0.234180501294209925;
+        u = u * m + 0.223255831633057896;
+        u = u * m + 0.216029124605188282;
+        u = u * m + 0.213108771877348910;
+        u = u * m + 0.215774446729585976;
+        u = u * m + 0.226725623219684650;
+        u = u * m + 0.252208311773135699;
+        u = u * m + 0.309728410831499587;
+        u = u * m + 0.471190626148732291;
+        return u * m + 1.635256732264579992;
+    }
+    if (m < 0.3) {
+        m -= 0.25;
+        double u = 1.057652872753547036;
+        u = u * m + 0.871013847709812357;
+        u = u * m + 0.724263522282908870;
+        u = u * m + 0.609426039204995055;
+        u = u * m + 0.520518947651184205;
+        u = u * m + 0.453294381753999079;
+        u = u * m + 0.405235887085125919;
+        u = u * m + 0.376060715354583645;
+        u = u * m + 0.369642473420889090;
+        u = u * m + 0.401524438390690257;
+        u = u * m + 0.541731848613280329;
+        return u * m + 1.685750354812596043;
+    }
+    if (m < 0.4) {
+        m -= 0.35;
+        double u = 7.224080007363877411;
+        u = u * m + 5.115867135558865806;
+        u = u * m + 3.652109747319039160;
+        u = u * m + 2.632552548331654201;
+        u = u * m + 1.920387183402304829;
+        u = u * m + 1.422091460675497751;
+        u = u * m + 1.073857448247933265;
+        u = u * m + 0.832586590010977199;
+        u = u * m + 0.670295136265406100;
+        u = u * m + 0.571892705193787391;
+        u = u * m + 0.539842564164445538;
+        u = u * m + 0.634864275371935304;
+        return u * m + 1.744350597225613243;
+    }
+    if (m < 0.5) {
+        m -= 0.45;
+        double u = 90.27388602940998849;
+        u = u * m + 53.73749198700554656;
+        u = u * m + 32.20638657246426863;
+        u = u * m + 19.45851374822937738;
+        u = u * m + 11.87151259742530180;
+        u = u * m + 7.330071221881720772;
+        u = u * m + 4.594894405442878062;
+        u = u * m + 2.937509342531378755;
+        u = u * m + 1.928560693477410941;
+        u = u * m + 1.315180671703161215;
+        u = u * m + 0.951074653668427927;
+        u = u * m + 0.761928605321595831;
+        u = u * m + 0.763163245700557246;
+        return u * m + 1.813883936816982644;
+    }
+    if (m < 0.6) {
+        m -= 0.55;
+        double u = 2536.529755382764488;
+        u = u * m + 1228.420013075863451;
+        u = u * m + 598.3851815055010179;
+        u = u * m + 293.4786396308497026;
+        u = u * m + 145.1079577347069102;
+        u = u * m + 72.45292395127771801;
+        u = u * m + 36.61468615273698145;
+        u = u * m + 18.78714868327559562;
+        u = u * m + 9.832485716659979747;
+        u = u * m + 5.285800396121450889;
+        u = u * m + 2.952676812636875180;
+        u = u * m + 1.750239106986300540;
+        u = u * m + 1.151077589959015808;
+        u = u * m + 0.950521794618244435;
+        return u * m + 1.898924910271553526;
+    }
+    if (m < 0.7) {
+        m -= 0.65;
+        double u = 612757.2711915852774;
+        u = u * m + 228672.1890493117096;
+        u = u * m + 85713.07608195964685;
+        u = u * m + 32290.17809718320818;
+        u = u * m + 12235.76246813664335;
+        u = u * m + 4668.381716790389910;
+        u = u * m + 1795.716014500247129;
+        u = u * m + 697.5598008606326163;
+        u = u * m + 274.2779548232413480;
+        u = u * m + 109.5092054309498377;
+        u = u * m + 44.60392484291437063;
+        u = u * m + 18.66572130873555361;
+        u = u * m + 8.119944554932045802;
+        u = u * m + 3.751289640087587680;
+        u = u * m + 1.926234657076479729;
+        u = u * m + 1.248457231212347337;
+        return u * m + 2.007598398424376302;
+    }
+    if (m < 0.8) {
+        m -= 0.75;
+        double u = 7208915015.330103756;
+        u = u * m + 1901975729.538660119;
+        u = u * m + 503352186.6866284541;
+        u = u * m + 133669298.4612040871;
+        u = u * m + 35634927.44218076174;
+        u = u * m + 9541921.966748386322;
+        u = u * m + 2567994.048255284686;
+        u = u * m + 695184.5762413896145;
+        u = u * m + 189493.6591462156887;
+        u = u * m + 52076.66107599404803;
+        u = u * m + 14454.00184034344795;
+        u = u * m + 4060.990742193632092;
+        u = u * m + 1158.707930567827917;
+        u = u * m + 337.3268282632272897;
+        u = u * m + 100.9237039498695416;
+        u = u * m + 31.40331405468070290;
+        u = u * m + 10.38672468363797208;
+        u = u * m + 3.826751287465713147;
+        u = u * m + 1.791805641849463243;
+        return u * m + 2.156515647499643235;
+    }
+    if (m < 0.85) {
+        m -= 0.825;
+        double u = 7515687935.373774627;
+        u = u * m + 1408862325.028702687;
+        u = u * m + 265444188.6527127967;
+        u = u * m + 50307677.08502366879;
+        u = u * m + 9600515.416049214109;
+        u = u * m + 1847238.263723971684;
+        u = u * m + 358977.2665825309926;
+        u = u * m + 70621.44088156540229;
+        u = u * m + 14110.51991915180325;
+        u = u * m + 2877.024617809972641;
+        u = u * m + 602.9847637356491617;
+        u = u * m + 131.4869365523528456;
+        u = u * m + 30.50239715446672327;
+        u = u * m + 7.897935075731355823;
+        u = u * m + 2.616920150291232841;
+        return u * m + 2.318122621712510589;
+    }
+    if (m < 0.9) {
+        m -= 0.875;
+        double u = 37859743397240299.20;
+        u = u * m + 499488053713388.7989;
+        u = u * m + 66101242752484.95041;
+        u = u * m + 8777948323668.937971;
+        u = u * m + 1170222242422.439893;
+        u = u * m + 156699833947.7902014;
+        u = u * m + 21090077038.76684053;
+        u = u * m + 2855288351.100810619;
+        u = u * m + 389249886.9948708474;
+        u = u * m + 53503839.67558661151;
+        u = u * m + 7427974.817042038995;
+        u = u * m + 1043999.331089990839;
+        u = u * m + 149037.0451890932766;
+        u = u * m + 21713.24241957434256;
+        u = u * m + 3252.277058145123644;
+        u = u * m + 506.9818197040613935;
+        u = u * m + 84.12850842805887747;
+        u = u * m + 15.60739303554930496;
+        u = u * m + 3.727624244118099310;
+        return u * m + 2.473596173751343912;
+    }
+    if (m < 1.0) {
+        m = 1.0 - m;
+        double u = 17652604545791.0 / 4503599627370496.0;
+        u = u * m + 9569130097211.0 / 2251799813685248.0;
+        u = u * m + 40784671953.0 / 8796093022208.0;
+        u = u * m + 22417045555.0 / 4398046511104.0;
+        u = u * m + 776957575.0 / 137438953472.0;
+        u = u * m + 435506703.0 / 68719476736.0;
+        u = u * m + 483127.0 / 67108864.0;
+        u = u * m + 279025.0 / 33554432.0;
+        u = u * m + 10293.0 / 1048576.0;
+        u = u * m + 6257.0 / 524288.0;
+        u = u * m + 31.0 / 2048.0;
+        u = u * m + 21.0 / 1024.0;
+        u = u * m + 1.0 / 32.0;
+        u = u * m + 1.0 / 16.0;
+        return -std::log(u * m) * (ellipk(m) / std::numbers::pi);
+    }
+    return std::numeric_limits<double>::max();
+}
+
 static frame_stats mean_arithmetic_geometric_8(
     const void* VS_RESTRICT srcp, int src_w, int src_h, ptrdiff_t stride
 ) noexcept {
@@ -5219,7 +5485,7 @@ static frame_stats mean_arithmetic_geometric_8(
     double a = std::max(as.frame_mean, std::numeric_limits<double>::min());
     double g = std::max(gs.frame_mean, std::numeric_limits<double>::min());
     double k = std::abs(a - g) / (a + g);
-    double ag_mean = std::numbers::pi * (a + g) / (4.0 * std::comp_ellint_1(k));
+    double ag_mean = std::numbers::pi * (a + g) / (4.0 * ellipk(k * k));
     return frame_stats(ag_mean, as.frame_min, as.frame_max);
 }
 
@@ -5231,7 +5497,7 @@ static frame_stats mean_arithmetic_geometric_16(
     double a = std::max(as.frame_mean, std::numeric_limits<double>::min());
     double g = std::max(gs.frame_mean, std::numeric_limits<double>::min());
     double k = std::abs(a - g) / (a + g);
-    double ag_mean = std::numbers::pi * (a + g) / (4.0 * std::comp_ellint_1(k));
+    double ag_mean = std::numbers::pi * (a + g) / (4.0 * ellipk(k * k));
     return frame_stats(ag_mean, as.frame_min, as.frame_max);
 }
 
@@ -5243,7 +5509,7 @@ static frame_stats mean_arithmetic_geometric_32(
     double a = std::max(as.frame_mean, std::numeric_limits<double>::min());
     double g = std::max(gs.frame_mean, std::numeric_limits<double>::min());
     double k = std::abs(a - g) / (a + g);
-    double ag_mean = std::numbers::pi * (a + g) / (4.0 * std::comp_ellint_1(k));
+    double ag_mean = std::numbers::pi * (a + g) / (4.0 * ellipk(k * k));
     return frame_stats(ag_mean, as.frame_min, as.frame_max);
 }
 
