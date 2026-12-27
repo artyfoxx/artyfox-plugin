@@ -1,4 +1,5 @@
 #include <cmath>
+#include <cfenv>
 #include <numbers>
 #include <limits>
 #include <variant>
@@ -7154,7 +7155,7 @@ static void VS_CC MeanCreate(
     }
     
     const char* mode_ptr = vsapi->mapGetData(in, "mode", 0, &err);
-    std::string_view mode(err ? "am" : mode_ptr);
+    std::string_view mode(mode_ptr ? mode_ptr : "am");
     if (mode == "am") {
         if (vi->format.bytesPerSample == 1) d->mean = mean_arithmetic_8;
         else if (vi->format.bytesPerSample == 2) d->mean = mean_arithmetic_16;
@@ -7742,7 +7743,7 @@ static void VS_CC MetricCreate(
     
     int err;
     const char* mode_ptr = vsapi->mapGetData(in, "mode", 0, &err);
-    std::string_view mode(err ? "relative" : mode_ptr);
+    std::string_view mode(mode_ptr ? mode_ptr : "relative");
     if (mode == "relative") {
         d->metric = metric_relative_error;
         d->name = "RelativeError";
@@ -8404,6 +8405,10 @@ static void VS_CC FixBorderCreate(
                 d->lanes[i].clamp = !n;
             }
             tokens.clear();
+        }
+        
+        if (std::fegetround() != FE_TONEAREST) {
+            throw std::runtime_error("an incorrect processor rounding mode has been set");
         }
     } catch (const std::exception& e) {
         vsapi->mapSetError(out, ("FixBorder: "s + e.what()).c_str());
@@ -34573,7 +34578,7 @@ static void VS_CC ConvolutionCreate(
         }
         
         const char* mode_ptr = vsapi->mapGetData(in, "mode", 0, &err);
-        std::string_view mode(err ? "square" : mode_ptr);
+        std::string_view mode(mode_ptr ? mode_ptr : "square");
         if (mode == "square") {
             int side = std::lrint(std::sqrt(size));
             if (side * side == size && side & 1) {
@@ -34701,7 +34706,7 @@ static void VS_CC ConvolutionCreate(
             d->process[n] = true;
         }
         
-        if (_MM_GET_ROUNDING_MODE() != _MM_ROUND_NEAREST) {
+        if ((_MM_GET_ROUNDING_MODE() != _MM_ROUND_NEAREST) || (std::fegetround() != FE_TONEAREST)) {
             throw std::runtime_error("an incorrect processor rounding mode has been set");
         }
     } catch (const std::exception& e) {
