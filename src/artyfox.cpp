@@ -9303,6 +9303,11 @@ static void VS_CC AverageFieldsCreate(
         d->shift[2] += 128.0;
     }
     
+    if (_MM_GET_ROUNDING_MODE() != _MM_ROUND_NEAREST) {
+        vsapi->mapSetError(out, "AverageFields: an incorrect processor rounding mode has been set");
+        return;
+    }
+    
     VSFilterDependency deps[] = {{d->node, rpStrictSpatial}};
     vsapi->createVideoFilter(out, "AverageFields", d->vi, AverageFieldsGetFrame, FilterFree<AverageFieldsData>, fmParallel, deps, 1, d.get(), core);
     d.release();
