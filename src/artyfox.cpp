@@ -1467,6 +1467,9 @@ static csr_t csr_weights_zero(const kernel_t& kernel, int src_n, int dst_n, doub
             weights[idx] += temp_val;
             col_idx[idx] = temp_idx;
         }
+        if (norm <= 0.0) {
+            throw std::runtime_error("the sum of the weights of the current kernel is insufficient for convolution");
+        }
         nnz += max_idx - min_idx + 1;
         for (int j = row_ptr[i]; j < nnz; j++) {
             weights[j] /= norm;
@@ -1505,6 +1508,9 @@ static csr_t csr_weights_inf(const kernel_t& kernel, int src_n, int dst_n, doubl
             int idx = nnz + (temp_idx - min_idx);
             weights[idx] += temp_val;
             col_idx[idx] = temp_idx;
+        }
+        if (norm <= 0.0) {
+            throw std::runtime_error("the sum of the weights of the current kernel is insufficient for convolution");
         }
         nnz += max_idx - min_idx + 1;
         for (int j = row_ptr[i]; j < nnz; j++) {
@@ -1549,6 +1555,9 @@ static csr_t csr_weights_mirror(const kernel_t& kernel, int src_n, int dst_n, do
             int idx = nnz + (temp_idx - min_idx);
             weights[idx] += temp_val;
             col_idx[idx] = temp_idx;
+        }
+        if (norm <= 0.0) {
+            throw std::runtime_error("the sum of the weights of the current kernel is insufficient for convolution");
         }
         nnz += max_idx - min_idx + 1;
         for (int j = row_ptr[i]; j < nnz; j++) {
